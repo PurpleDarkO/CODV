@@ -549,7 +549,7 @@ impl Mw2Hud {
                         out.push(pic(sp, img, item.rect, item.align, item.color));
                     }
                 }
-                OD_CLIP => self.clip_rounds(out, sp, item, kind, f.clip, clip_size),
+                OD_CLIP => self.clip_rounds(out, sp, item, kind, f.clip, f.left.map(|l| l.clip), clip_size),
                 OD_WEAPON_NAME => {
                     let Some(alpha) = h::fade_color(
                         self.time_ms,
@@ -604,9 +604,9 @@ impl Mw2Hud {
                         e_flags: 0,
                         weapon: f.weapon,
                         ammo_counter_clip: counter,
-                        weaponstate: [f.weaponstate, 0],
-                        hands: 1,
-                        clip: [f.clip, 0],
+                        weaponstate: [f.weaponstate, f.left.map_or(0, |l| l.weaponstate)],
+                        hands: if f.left.is_some() { 2 } else { 1 },
+                        clip: [f.clip, f.left.map_or(0, |l| l.clip)],
                         clip_size,
                         stock,
                         threshold: if row.num("low_ammo_warning_threshold").is_some() {
@@ -649,6 +649,8 @@ impl Mw2Hud {
         }
     }
 
+    /// The magazine's rounds; an akimbo pair's left gun's (`left`) as a second row of them, to the left.
+    #[allow(clippy::too_many_arguments)]
     fn clip_rounds(
         &mut self,
         out: &mut Vec<Quad>,
@@ -656,6 +658,7 @@ impl Mw2Hud {
         item: &Item,
         kind: h::AmmoCounterClipKind,
         clip: i32,
+        left: Option<i32>,
         clip_size: i32,
     ) {
         let Some(m) = h::clip_pip_metrics(kind) else { return };
@@ -676,13 +679,23 @@ impl Mw2Hud {
             h::CLIP_PIP_EMPTY_RGB,
             h::CLIP_PIP_EMPTY_ALPHA * item.color[3],
         ];
-        for i in 0..clip_size.clamp(0, 100) {
-            let [x, y] = if kind == h::AmmoCounterClipKind::Beltfed {
+        let at = |i: i32| {
+            if kind == h::AmmoCounterClipKind::Beltfed {
                 h::clip_pip_belt_xy(m, base, i, clip_size, item.align[0])
             } else {
                 h::clip_pip_grid_xy(m, base, i, item.align[0])
-            };
-            out.push(rect_quad(img, x, y, m.width, m.height, if i < clip { item.color } else { empty }));
+            }
+        };
+        let n = clip_size.clamp(0, 100);
+        // The left gun's row: the right one's width (and a pip's gap) further left.
+        let (lo, hi) = (0..n).map(|i| at(i)[0]).fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        let shift = if n > 0 { hi - lo + 2.0 * m.width } else { 0.0 };
+        for (dx, rounds) in [(0.0, Some(clip)), (-shift, left)] {
+            let Some(rounds) = rounds else { continue };
+            for i in 0..n {
+                let [x, y] = at(i);
+                out.push(rect_quad(img, x + dx, y, m.width, m.height, if i < rounds { item.color } else { empty }));
+            }
         }
     }
 
@@ -1280,6 +1293,32 @@ mod tests {
             .filter(|x| hud.image_name(x.image) == Some("gamefonts_pc") && (x.xy[0][0] - 960.0).abs() < 200.0)
             .collect();
         assert!(!centre.is_empty());
+    }
+
+    #[test]
+    fn an_akimbo_pair_shows_each_guns_rounds() {
+        let mut hud = Mw2Hud::new(hud());
+        let player = Mw2Player::new([0.0; 3], 0.0);
+        let left = codv_engine::arms::AkimboFrame { clip: 12, ..Default::default() };
+        let frame = GunFrame { weapon: 3, clip: 20, stock: 60, left: Some(left), ..Default::default() };
+        let r = row();
+        let w = Weapon {
+            frame: Some(&frame),
+            row: Some(&r),
+            frag_icon: String::new(),
+            tactical_icon: String::new(),
+            tacticals: 0,
+        };
+        let q = hud.draw(&player, &w, view(), &[]);
+        let rounds: Vec<&Quad> =
+            q.iter().filter(|x| hud.image_name(x.image) == Some("ammo_counter_bullet_mp")).collect();
+        // Two rows of 30: the right gun's 20 full, the left gun's 12, its row wholly to the left.
+        assert_eq!(rounds.len(), 60);
+        let (right, left) = rounds.split_at(30);
+        assert_eq!(right.iter().filter(|r| r.color[3] == 1.0).count(), 20);
+        assert_eq!(left.iter().filter(|r| r.color[3] == 1.0).count(), 12);
+        let right_min = right.iter().map(|r| r.xy[0][0]).fold(f32::MAX, f32::min);
+        assert!(left.iter().all(|r| r.xy[0][0] < right_min), "the left gun's row left of the right's");
     }
 
     #[test]

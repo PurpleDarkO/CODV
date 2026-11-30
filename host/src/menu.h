@@ -28,6 +28,11 @@ struct Item {
     std::string format = "%.2f";
     std::vector<std::string> names;   // Choice items: the name of each value 0..n-1
     std::function<void(float)> apply; // live effect of a new value
+    std::function<std::string()> title; // when set, the label as drawn (worked out each frame)
+    std::function<bool(int)> allowed;   // Choice items: when set, the values offered (others skipped)
+
+    // The label as shown: `title` when set (a label that follows another setting), else `label`.
+    std::string Shown() const { return title ? title() : label; }
 
     // The value column: On / Off, the choice's name, the number; nothing for sections and actions.
     std::string Value() const {
@@ -35,23 +40,21 @@ struct Item {
         if (kind == Kind::Flag) return value != 0 ? "On" : "Off";
         if (!names.empty()) {
             const auto i = static_cast<std::size_t>(std::clamp(value, 0.0f, static_cast<float>(names.size() - 1)));
-            return names[i];
+            return Offered(static_cast<int>(i)) ? names[i] : names[i] + " (not offered)";
         }
         char buf[64];
         std::snprintf(buf, sizeof(buf), format.c_str(), value);
         return buf;
     }
+    bool Offered(int v) const { return !allowed || allowed(v); }
     std::string Text() const {
-        if (kind == Kind::Section) return label + "  >";
-        if (kind == Kind::Action) return label;
-        if (kind == Kind::Flag) return label + ": " + (value != 0 ? "On" : "Off");
-        if (!names.empty()) {
-            const auto i = static_cast<std::size_t>(std::clamp(value, 0.0f, static_cast<float>(names.size() - 1)));
-            return label + ": " + names[i];
-        }
+        if (kind == Kind::Section) return Shown() + "  >";
+        if (kind == Kind::Action) return Shown();
+        if (kind == Kind::Flag) return Shown() + ": " + (value != 0 ? "On" : "Off");
+        if (!names.empty()) return Shown() + ": " + Value();
         char buf[64];
         std::snprintf(buf, sizeof(buf), format.c_str(), value);
-        return label + ": " + buf;
+        return Shown() + ": " + buf;
     }
     // dir: -1 / +1. Flags toggle either way. Returns true when the value changed.
     bool Step(int dir) {
@@ -59,8 +62,16 @@ struct Item {
         if (kind == Kind::Action) return dir > 0; // pressed: the caller runs it (nothing to save)
         const float before = value;
         if (kind == Kind::Flag) value = value != 0 ? 0.0f : 1.0f;
-        else if (!names.empty()) value = static_cast<float>((static_cast<int>(value) + dir + static_cast<int>(names.size())) %
-                                                          static_cast<int>(names.size()));
+        else if (!names.empty()) {
+            // The next value offered that way (all of them when none is).
+            const int n = static_cast<int>(names.size());
+            int v = static_cast<int>(value);
+            for (int k = 0; k < n; ++k) {
+                v = (v + dir + n) % n;
+                if (Offered(v)) break;
+            }
+            value = static_cast<float>(v);
+        }
         else value = std::clamp(std::round((value + dir * step) / step) * step, lo, hi);
         return value != before;
     }

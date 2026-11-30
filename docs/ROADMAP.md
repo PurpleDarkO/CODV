@@ -71,11 +71,20 @@ GTA is the world. Every MW2 asset is read from the player's own copy at setup ti
 | Killstreaks | The AC-130 and the Chopper Gunner fly GTA's Titan 250 D and Hunter around you |
 | Setup | MW2's sounds and full muzzle flashes with the current Steam build of MW2; a reinstall keeps all your settings |
 
+## In 0.7.0
+
+| Area | What came |
+|---|---|
+| Weapons | Akimbo: a gun in each hand with its own trigger, magazine, flash, brass and rounds on the HUD |
+| Weapons | The Riot Shield: bash with it, stop gunfire from its side, held up or on the back |
+| Weapons | Gun height and distance on screen; the attachment rows offer only what the gun takes |
+| Killstreaks | Your own kill count for each one; the airstrike flies the B-11 and the Attack Helicopter is the Hunter |
+| Controller | The flashlight on Back + Y |
+| Story missions | The mission options sit together in the menu's Game section |
+
 ## Next
 
 - Movement tuning: the remaining small hitches at car corners and low fences.
-- More of MW2's arsenal: the Riot Shield, akimbo.
-- Configurable killstreak kill counts.
 
 ## Later
 

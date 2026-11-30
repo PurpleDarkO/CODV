@@ -1510,7 +1510,7 @@ impl Mw2Player {
 
 /// Retail buttons CODV maps its inputs to.
 pub mod button {
-    pub use playerstate_iw4::buttons::{ADS, ATTACK, CROUCH, FRAG, JUMP, MELEE_CHARGE, PRONE, RELOAD, SPRINT};
+    pub use playerstate_iw4::buttons::{ADS, ATTACK, CROUCH, FRAG, JUMP, MELEE_CHARGE, PRONE, RELOAD, SPRINT, THROW};
 }
 
 #[cfg(test)]

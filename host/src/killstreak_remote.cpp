@@ -16,15 +16,8 @@ constexpr float kPredatorFov = 45.0f, kTargetMapHeight = 120.0f, kTargetMapFov =
 const Hash kMinigun = util::Joaat("WEAPON_MINIGUN");
 // The gunships' aircraft: GTA's AC-130 (Titan 250 D; the plain Titan on a game without it) and its
 // attack helicopter (Hunter; the Buzzard without it).
-const Hash kAc130Models[] = {util::Joaat("titan2"), util::Joaat("titan")};
-const Hash kChopperModels[] = {util::Joaat("hunter"), util::Joaat("buzzard")};
-
-template <std::size_t N>
-Hash FirstModel(const Hash (&models)[N]) {
-    for (Hash m : models)
-        if (Call<BOOL>(gta::IS_MODEL_IN_CDIMAGE, m) && Call<BOOL>(gta::IS_MODEL_VALID, m)) return m;
-    return 0;
-}
+const Hash kTitan250D = util::Joaat("titan2"), kTitan = util::Joaat("titan");
+const Hash kHunter = util::Joaat("hunter"), kBuzzard = util::Joaat("buzzard");
 
 float Rad(float d) {
     return d * 3.14159265f / 180.0f;
@@ -105,7 +98,9 @@ bool Remote::Start(Kind kind, RuntimeBridge& runtime, Ped player, const Settings
         thermal_ = true;
         Call<void>(gta::SET_SEETHROUGH, TRUE);
         RemoveCraft();
-        craftModel_ = s.aircraft ? (kind == Kind::Ac130 ? FirstModel(kAc130Models) : FirstModel(kChopperModels)) : 0;
+        craftModel_ = !s.aircraft            ? 0
+                      : kind == Kind::Ac130 ? ksworld::FirstModel({kTitan250D, kTitan})
+                                            : ksworld::FirstModel({kHunter, kBuzzard});
         if (craftModel_) ksworld::Model(craftModel_);
         float at[3];
         const float radius = kind == Kind::Ac130 ? ksrules::kAc130Radius : ksrules::kChopperRadius;

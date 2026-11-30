@@ -182,6 +182,48 @@ fn full_auto_fires_at_its_fire_time_and_empties_the_magazine() {
 }
 
 #[test]
+fn an_akimbo_pair_fires_each_gun_from_its_own_trigger_and_magazine() {
+    let mut t = table();
+    t.weapons.push(test_gun("semi_akimbo_mp", 1));
+    let mut rig = Rig::new(&t, &["semi_akimbo_mp"]);
+    let f = rig.frame(0);
+    let pair = f.left.expect("the left gun");
+    assert_eq!((f.clip, pair.clip), (10, 10), "a full magazine in each gun");
+    assert_eq!(rig.player.ps.last_weapon_hand, 1);
+
+    // The attack button: the left gun (MW2's second hand); its magazine only.
+    let f = rig.frame(button::ATTACK);
+    let pair = f.left.unwrap();
+    assert!(f.fired && pair.left_fired && !pair.right_fired, "{f:?}");
+    assert!(f.shots.iter().all(|s| s.left) && !f.shots.is_empty());
+    assert_eq!((f.clip, pair.clip), (10, 9));
+    assert_eq!(f.hand(true).clip, 9);
+    assert!(f.hand(true).fired && !f.hand(false).fired);
+    rig.frames(0, 30);
+
+    // The throw button (the runtime's aim button with a pair): the right gun.
+    let f = rig.frame(button::THROW);
+    let pair = f.left.unwrap();
+    assert!(pair.right_fired && !pair.left_fired && f.shots.iter().all(|s| !s.left), "{f:?}");
+    assert_eq!((f.clip, pair.clip), (9, 9));
+    rig.frames(0, 30);
+
+    // Both at once: a shot from each.
+    let f = rig.frame(button::ATTACK | button::THROW);
+    let pair = f.left.unwrap();
+    assert!(pair.right_fired && pair.left_fired, "{f:?}");
+    assert_eq!((f.clip, pair.clip), (8, 8));
+}
+
+#[test]
+fn one_gun_has_no_left_hand() {
+    let mut rig = Rig::new(&table(), &["semi_mp"]);
+    let f = rig.frame(button::ATTACK);
+    assert!(f.fired && f.left.is_none() && f.shots.iter().all(|s| !s.left));
+    assert_eq!(rig.player.ps.last_weapon_hand, 0);
+}
+
+#[test]
 fn reloads_take_the_authored_times() {
     let mut rig = Rig::new(&table(), &["auto_mp"]);
     rig.frames(button::ATTACK, 30); // 3 shots

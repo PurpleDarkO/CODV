@@ -10,6 +10,7 @@
 #include <types.h>
 
 #include <cstdint>
+#include <initializer_list>
 #include <vector>
 
 namespace ksworld {
@@ -50,6 +51,8 @@ void FofTargets(Ped player, V3 around, float range, CvStreakView& view);
 
 // Non-blocking loads: true once ready (call every frame).
 bool Model(Hash model);
+// The first of `models` this game has (GTA's DLC vehicles may be missing), or 0.
+Hash FirstModel(std::initializer_list<Hash> models);
 bool Ptfx(const char* asset);
 
 // An MW2 weapon's numbers from the import, MW2's own when the import has none.

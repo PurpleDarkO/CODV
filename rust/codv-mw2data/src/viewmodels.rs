@@ -54,6 +54,11 @@ pub struct Found {
     pub images: HashMap<String, Image>,
     /// Weapon name -> its 37 XAnim names (empty where unset).
     pub weapon_anims: HashMap<String, Vec<String>>,
+    /// Weapon name -> an akimbo pair's animation names (WeaponDef szXAnimsRightHanded and szXAnimsLeftHanded:
+    /// the right gun's and the left gun's), by the same slots. The WeaponDef is the base gun's, so every variant
+    /// has them; only the akimbo ones use them.
+    pub weapon_anims_right: HashMap<String, Vec<String>>,
+    pub weapon_anims_left: HashMap<String, Vec<String>>,
     /// Weapon name -> (gun model, hand model, hidden gun tags); variants that
     /// share a weapon definition get its values.
     pub weapon_models: HashMap<String, WeaponModels>,
@@ -94,6 +99,8 @@ struct Sink {
     last_fx: Option<(String, Option<Ptr>)>,
     flash_defs: HashMap<Ptr, String>,
     eject_defs: HashMap<Ptr, String>,
+    /// A WeaponDef's akimbo animations (right, left), for the variants that point at it once it is loaded.
+    hand_anim_defs: HashMap<Ptr, (Vec<String>, Vec<String>)>,
     /// The other XModels (not first person, not a body), by lower-case name: captured after the walk
     /// when an effect's model element throws them (the brass).
     other_models: HashMap<String, XModelGeometry>,
@@ -828,15 +835,39 @@ impl AssetLinkSink for Sink {
                     }
                 }
                 if let Some(g) = s.weapon()
-                    && let (Some(name), Some(arr)) = (ascii_name(s, g.name), g.sz_xanims)
+                    && let Some(name) = ascii_name(s, g.name)
                 {
-                    let anims = (0..sz::WEAPON_ANIM_COUNT)
-                        .map(|i| match s.ptr_at(arr, i * s.pointer_bytes()) {
-                            Ok(ZonePtr::Offset(p)) => s.cstr(s.resolve_alias(p)).unwrap_or("").to_owned(),
-                            _ => String::new(),
-                        })
-                        .collect();
-                    self.found.weapon_anims.insert(name, anims);
+                    let names = |arr: Ptr| -> Vec<String> {
+                        (0..sz::WEAPON_ANIM_COUNT)
+                            .map(|i| match s.ptr_at(arr, i * s.pointer_bytes()) {
+                                Ok(ZonePtr::Offset(p)) => s.cstr(s.resolve_alias(p)).unwrap_or("").to_owned(),
+                                _ => String::new(),
+                            })
+                            .collect()
+                    };
+                    if let Some(arr) = g.sz_xanims {
+                        self.found.weapon_anims.insert(name.clone(), names(arr));
+                    }
+                    // Loaded with this WeaponDef, or (a variant sharing a WeaponDef loaded earlier) remembered from it.
+                    let hands = match (g.sz_xanims_right, g.sz_xanims_left) {
+                        (None, None) => g.weap_def.and_then(|d| self.hand_anim_defs.get(&d).cloned()),
+                        (right, left) => {
+                            let both = (right.map(names).unwrap_or_default(), left.map(names).unwrap_or_default());
+                            if let Some(d) = g.weap_def {
+                                self.hand_anim_defs.insert(d, both.clone());
+                            }
+                            Some(both)
+                        }
+                    };
+                    if let Some((right, left)) = hands {
+                        for (anims, map) in
+                            [(right, &mut self.found.weapon_anims_right), (left, &mut self.found.weapon_anims_left)]
+                        {
+                            if anims.iter().any(|a| !a.is_empty()) {
+                                map.insert(name.clone(), anims);
+                            }
+                        }
+                    }
                 }
             }
             _ => {}
@@ -988,6 +1019,7 @@ pub fn capture(image: &[u8]) -> Result<Found, String> {
         last_fx: None,
         flash_defs: HashMap::new(),
         eject_defs: HashMap::new(),
+        hand_anim_defs: HashMap::new(),
         other_models: HashMap::new(),
         xmodel_names: HashMap::new(),
         found: Found::default(),

@@ -420,9 +420,12 @@ impl Controller {
     fn start_action(&mut self, s: usize, state: VmState, timer_ms: Option<i32>) {
         self.zero_dispatch(w::ACTION_GOAL_TIME_SECS);
         let Some(clip) = self.clip(s).cloned() else {
+            // No animation of its own for this one (an akimbo pair's hands lack some, such as the ADS fire and the
+            // offhand's): the hands stay on the idle, not on their bind pose (the arms swallowing the view).
             self.action = None;
             self.action_remaining = None;
             self.state = state;
+            self.set_weight(slot::IDLE, w::ACTIVE_GOAL_WEIGHT, w::ACTION_GOAL_TIME_SECS);
             return;
         };
         self.tree.set_clip(s, Arc::clone(&clip));
@@ -687,6 +690,22 @@ fn append_merged(mesh: &mut Mesh, m: &vm::Model, bone_base: usize, carry: &[Mat4
     Ok(())
 }
 
+/// Another rig's mesh after this one's, its bones moved up by `bone_base` (an akimbo pair's left hand).
+fn append_mesh(mesh: &mut Mesh, other: &Mesh, bone_base: usize) -> Result<(), String> {
+    let (vertex_base, index_base) = (mesh.vertices.len() as u32, mesh.indices.len() as u32);
+    for v in &other.vertices {
+        let mut v = *v;
+        for b in &mut v.bones {
+            *b = u8::try_from(bone_base + usize::from(*b))
+                .map_err(|_| "an akimbo pair of more than 256 bones".to_owned())?;
+        }
+        mesh.vertices.push(v);
+    }
+    mesh.indices.extend(other.indices.iter().map(|i| vertex_base + i));
+    mesh.draws.extend(other.draws.iter().map(|d| MeshDraw { first_index: index_base + d.first_index, ..d.clone() }));
+    Ok(())
+}
+
 fn append_model(mesh: &mut Mesh, m: &vm::Model, bone_base: usize, hide: &[u32; 6]) -> Result<(), String> {
     for s in &m.surfaces {
         if anim_iw4::surface_hidden(&s.part_bits, hide, 0) {
@@ -776,7 +795,10 @@ pub struct Rig {
     /// vertices use extra bones after the rig's, copies of those, zeroed while the clip is empty.
     rocket_bones: Option<Vec<usize>>,
     rocket_shown: bool,
-    /// Loose copies of other models (a shell eject's brass) after the rocket's bones: one bone each,
+    /// An akimbo pair's left hand: a rig of its own (the hands again with MW2's szXAnimsLeftHanded, the gun on
+    /// tag_weapon), its bones after the rocket's. The rig itself is then the right hand.
+    left: Option<Box<Rig>>,
+    /// Loose copies of other models (a shell eject's brass) after the left hand's bones: one bone each,
     /// which the caller places every frame (`skin_with_tags` leaves them collapsed).
     copies: usize,
 }
@@ -820,8 +842,56 @@ impl Rig {
         timers: Timers,
         facts: PlacementFacts,
     ) -> Result<Rig, String> {
+        Self::build_on(weapon, hands, gun, "tag_weapon", rocket, hide_tags, clips, timers, facts)
+    }
+
+    /// An akimbo pair (MW2's dual wield): two full view models as MW2 draws them, merged into one mesh: the
+    /// right with the weapon's szXAnimsRightHanded, the left with szXAnimsLeftHanded, each gun on tag_weapon,
+    /// which each hand's animations carry to that hand's gun. (Their tag_weapon_left is not the left gun's: the
+    /// Desert Eagle's, the USP's, the M9's and the .44 Magnum's left animations park it far off.)
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_akimbo(
+        weapon: u32,
+        hands: &vm::Model,
+        gun: &vm::Model,
+        hide_tags: &[String],
+        right_clips: Vec<Option<Arc<AnimClip>>>,
+        left_clips: Vec<Option<Arc<AnimClip>>>,
+        timers: Timers,
+        facts: PlacementFacts,
+    ) -> Result<Rig, String> {
+        let mut rig = Self::build_on(weapon, hands, gun, "tag_weapon", None, hide_tags, right_clips, timers, facts)?;
+        let left = Self::build_on(weapon, hands, gun, "tag_weapon", None, hide_tags, left_clips, timers, facts)?;
+        append_mesh(Arc::make_mut(&mut rig.mesh), &left.mesh, rig.dobj.bone_count())?;
+        rig.left = Some(Box::new(left));
+        Ok(rig)
+    }
+
+    /// Whether the rig is an akimbo pair.
+    pub fn is_akimbo(&self) -> bool {
+        self.left.is_some()
+    }
+
+    /// An akimbo pair's left gun (its own bones, tags and placement: `bone`, `skin_with_tags`); None with
+    /// one gun.
+    pub fn left(&self) -> Option<&Rig> {
+        self.left.as_deref()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_on(
+        weapon: u32,
+        hands: &vm::Model,
+        gun: &vm::Model,
+        weapon_tag: &str,
+        rocket: Option<&vm::Model>,
+        hide_tags: &[String],
+        clips: Vec<Option<Arc<AnimClip>>>,
+        timers: Timers,
+        facts: PlacementFacts,
+    ) -> Result<Rig, String> {
         let (hp, gp) = (pose_src(hands), pose_src(gun));
-        let dobj = DObj::build(&[(&hp, None), (&gp, Some(Attach { parent_model: 0, tag: "tag_weapon".into() }))])
+        let dobj = DObj::build(&[(&hp, None), (&gp, Some(Attach { parent_model: 0, tag: weapon_tag.into() }))])
             .map_err(|e| format!("{} + {}: {e}", hands.name, gun.name))?;
         let view_bone = dobj.find("tag_view").ok_or_else(|| format!("{} has no tag_view", hands.name))?;
         let mut mesh = Mesh::default();
@@ -869,6 +939,7 @@ impl Rig {
             notes: Vec::new(),
             rocket_bones,
             rocket_shown: true,
+            left: None,
             copies: 0,
         })
     }
@@ -876,7 +947,10 @@ impl Rig {
     /// Adds `count` copies of `m` (a shell eject's brass), each rigid on a bone of its own after the
     /// rig's; returns the first copy's bone, or None when the 256 bones a vertex can name run out.
     pub fn add_copies(&mut self, m: &vm::Model, count: usize) -> Option<usize> {
-        let first = self.dobj.bone_count() + self.rocket_bones.as_ref().map_or(0, Vec::len) + self.copies;
+        let first = self.dobj.bone_count()
+            + self.rocket_bones.as_ref().map_or(0, Vec::len)
+            + self.left.as_ref().map_or(0, |l| l.dobj.bone_count())
+            + self.copies;
         if count == 0 || first + count > 256 {
             return None;
         }
@@ -920,8 +994,23 @@ impl Rig {
         (self.facts.ads_zoom_fov, self.ads)
     }
 
-    /// One frame: the weapon's events into the animation, then the placement.
+    /// One frame: the weapon's events into the animation, then the placement. An akimbo pair's left hand
+    /// follows the same events (until each hand has its own).
     pub fn tick(&mut self, player: &Mw2Player, frame: &GunFrame, dt: f32) {
+        // An akimbo pair: each gun follows its own hand (its shot, magazine and animation).
+        let own;
+        let frame = if frame.left.is_some() {
+            if let Some(left) = self.left.as_mut() {
+                left.tick(player, &frame.hand(true), dt);
+            }
+            own = frame.hand(false);
+            &own
+        } else {
+            if let Some(left) = self.left.as_mut() {
+                left.tick(player, frame, dt);
+            }
+            frame
+        };
         let ps = &player.ps;
         let dt = dt.clamp(0.0, 0.2);
         if frame.fired {
@@ -1043,22 +1132,23 @@ impl Rig {
         // to a point, so nothing is drawn.
         let extra = self.rocket_bones.as_deref().unwrap_or(&[]);
         let placed = tags.iter().map(|&t| world.get(t).map_or(Mat4::ZERO, |w| eye * *w)).collect();
-        let skin = skin
+        let row = |m: Option<Mat4>| {
+            let Some(m) = m else { return [0.0; 12] };
+            let c = m.to_cols_array_2d();
+            [c[0][0], c[1][0], c[2][0], c[3][0], c[0][1], c[1][1], c[2][1], c[3][1], c[0][2], c[1][2], c[2][2], c[3][2]]
+        };
+        let mut out: Vec<[f32; 12]> = skin
             .iter()
-            .map(|m| Some(*m))
-            .chain(extra.iter().map(|&b| self.rocket_shown.then(|| skin[b])))
-            .chain(std::iter::repeat_n(None, self.copies))
-            .map(|m| {
-                let Some(m) = m else { return [0.0; 12] };
-                let m = eye * m;
-                let c = m.to_cols_array_2d();
-                [
-                    c[0][0], c[1][0], c[2][0], c[3][0], c[0][1], c[1][1], c[2][1], c[3][1], c[0][2], c[1][2], c[2][2],
-                    c[3][2],
-                ]
-            })
+            .map(|m| Some(eye * *m))
+            .chain(extra.iter().map(|&b| self.rocket_shown.then(|| eye * skin[b])))
+            .map(row)
             .collect();
-        (skin, placed)
+        // The left hand's own palette (its own placement), then the loose copies, collapsed.
+        if let Some(left) = &self.left {
+            out.extend(left.skin_with_tags(&[]).0);
+        }
+        out.extend(std::iter::repeat_n([0.0; 12], self.copies));
+        (out, placed)
     }
 }
 

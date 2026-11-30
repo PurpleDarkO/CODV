@@ -123,6 +123,9 @@ enum CvOption : std::uint32_t {
     // what the host finds (cv_mw2_supply). 0, the default: as ever, and a found-guns run (CV_SUPPLY_SCARCE) ends:
     // the loadout the options had set is back. A runtime without it returns 0.
     CV_OPT_SCARCE = 53,
+    // The player's own kill count for a reward: CV_OPT_KS_KILLS_FIRST + (CvKillstreak id - 1), 1..99 kills, 0 back
+    // to the table's (spaced or MW2's); over every other count. A runtime without them returns 0 (ABI 10, optional).
+    CV_OPT_KS_KILLS_FIRST = 60,
 };
 // cv_mw2_supply kinds (ABI 10 addition). PACK: a pack found (a magazine more for every carried gun and, when
 // one is carried, a frag: MW2's Scavenger pickup with its icon). SCARCE: the start of a found-guns run (one
@@ -213,7 +216,9 @@ struct CvOutput {
     float heal; // fraction of max health to restore
     CvHud hud;
     std::uint32_t mag_size; // the held weapon's magazine (0: unknown)
-    std::uint32_t reserved;
+    // The shots an akimbo pair's left gun fired: bit i for shots[i] (its tracer leaves from the left).
+    // Was reserved (an older runtime sends 0).
+    std::uint32_t left_shots;
 };
 
 struct CvHit {
@@ -268,6 +273,10 @@ enum CvMoveFlags : std::uint32_t {
     CV_MOVE_SLIDING = 1u << 6,      // CODV's slide is under way (a jump stands up out of it)
     CV_MOVE_FREED = 1u << 7,        // diagnostics: the hull was freed from geometry it overlapped this step
     CV_MOVE_SNAGGED = 1u << 8,      // diagnostics: the snag guard kept the run going past an edge this step
+    // MW2's Riot Shield up in front (in hand) or on the back (carried, something else in hand): the host keeps
+    // off the damage it stops (an older runtime never sets them).
+    CV_MOVE_SHIELD_FRONT = 1u << 9,
+    CV_MOVE_SHIELD_BACK = 1u << 10,
 };
 
 // One box sweep, GTA world metres; mins/maxs are relative to the path.
@@ -686,6 +695,9 @@ typedef std::uint32_t (*CvBodyPoseFn)(const void*, float* bones, std::uint32_t c
 // with the ammo scale, the GTA weapon it borrows). Choose with CV_OPT_MW2_PRIMARY / SECONDARY.
 typedef std::uint32_t (*CvMw2GunCountFn)(const void*);
 typedef std::uint32_t (*CvMw2GunInfoFn)(const void*, std::uint32_t index, CvWeaponInfo*);
+// The attachments one of them takes in the player's MW2, as the menu's attachment values: bit k for value k
+// (1.. CV_OPT_MW2_ATTACH_*'s order); 0 for no such gun. Optional export (ABI 10 addition).
+typedef std::uint32_t (*CvMw2GunAttachmentsFn)(const void*, std::uint32_t index);
 // Thrown grenades: those in flight and those that went off since the last call (each once).
 typedef std::uint32_t (*CvMw2GrenadesFn)(void*, CvGrenade*, std::uint32_t capacity);
 // The crosshair and scope for the camera's vertical FOV (degrees); 1 with `out` filled (flags 0:
@@ -748,6 +760,12 @@ typedef std::uint32_t (*CvAliasLevelFn)(void*, std::uint32_t handle, float level
 // the movers and the MW2 map (which of GTA's triangles), one line into `out`. Optional export (ABI 10 addition).
 typedef std::uint32_t (*CvMw2BlockedWhyFn)(void*, float forward, float right, char* out, std::uint32_t capacity);
 typedef std::uint32_t (*CvMw2WeaponNumbersFn)(const void*, const char*, CvWeaponNumbers*);
+// An MW2 weapon's melee damage by name (its meleeDamage: the Riot Shield's bash); 0 for none. Optional export
+// (ABI 10 addition).
+typedef float (*CvMw2MeleeDamageFn)(const void*, const char*);
+// A bullet MW2's Riot Shield stopped: MW2's hit on it in first person and its sound. Optional export (ABI 10
+// addition).
+typedef std::uint32_t (*CvMw2ShieldHitFn)(void*);
 typedef std::uint32_t (*CvMw2RefillFn)(void*);
 // ABI 10 addition (optional): the MW2 player's supplies changed by the host (CvSupply). Returns 1 when done
 // (CV_SUPPLY_GUNS, CV_SUPPLY_PRIMARIES: the count; CV_SUPPLY_LAST_GUN: 1 + a menu index).

@@ -68,7 +68,7 @@ menu) hands everything back to GTA. Each switch-on brings new random MW2 guns (b
 | Weapon groups: primaries / secondaries / snipers / launchers (again: the group's next gun) | 1 / 2 / 3 / 5 | |
 | Killstreak | 4 | D-pad right |
 | Lean left / right (hold) | Q / E | |
-| Flashlight on / off (`FlashlightKey`) | H | |
+| Flashlight on / off (`FlashlightKey`, `FlashlightChord`) | H | Back + Y |
 | In a shop (Ammu-Nation, clothes, barber, tattoo, masks): GTA has you, then its "press E" | hold E, then E | hold D-pad right, then D-pad right |
 | Take a ladder | walk into it | Y |
 | Third-person camera (`ThirdPersonKey=1`; off by default) | C | Back |
@@ -100,10 +100,16 @@ over its target and dives on top); a locked missile flies about 3 km and goes of
 crossing the sky come down (`Mw2Missiles`). The RPG-7, the AT4 and the Thumper fire straight.
 MW2's attachments go on the guns (menu Weapons; random guns come with random ones): sights, silencer, FMJ,
 extended mags, the heartbeat sensor (its screen shows the hostiles ahead) and the underbarrel grenade launcher or
-shotgun, which X (D-pad down) switches to and back, with MW2's animations and their own rounds.
+shotgun, which X (D-pad down) switches to and back, with MW2's animations and their own rounds. Akimbo puts a
+gun in each hand, as MW2's dual wield: the attack button (RT, left mouse) fires the left one, the aim button (LT,
+right mouse) the right one, each with its own magazine, muzzle flash, brass and row of rounds on the HUD (no
+aiming down the sights). The menu's attachment rows name the gun they go on and offer only what it takes.
+The Riot Shield is a primary (on 3 with the sniper rifles when weapon sets are on): the trigger bashes, and it
+stops gunfire while every armed enemy in sight is on its side (in front with it in hand, behind with it on your
+back). GTA cannot tell where a bullet came from, so one enemy elsewhere and every shot hurts.
 Every shot shows MW2's own muzzle flash for that gun (its flares, sparks and smoke; a silencer's is smaller) and
 lights up what is around you (`MuzzleFlash`, its brightness `MuzzleFlashStrength`). It also throws the gun's
-brass from its ejection port, MW2's own shell eject for that gun (`ShellEject`). H turns a flashlight on the gun
+brass from its ejection port, MW2's own shell eject for that gun (`ShellEject`). H (Back + Y) turns a flashlight on the gun
 on and off: CODV's own, as MW2's guns have none (`FlashlightKey`, its brightness `FlashlightBrightness`).
 
 **Explosives.** G (RB) throws what you pick in the menu (`Lethal`), with MW2's own animation and HUD icon:
@@ -133,8 +139,8 @@ in the top one. All ten are in play by default, one per kill count in one life:
 | 6 | **Care Package**: a crate dropped on a flare where you aim; hold E at it for a killstreak or ammo |
 | 9 | **Predator Missile**: ride the missile down in MW2's thermal view |
 | 12 | **Sentry Gun**: fires at hostiles for 90 s |
-| 15 | **Precision Airstrike**: pick the target from above; two jets carpet it |
-| 18 | **Attack Helicopter**: circles you for 60 s, firing at hostiles |
+| 15 | **Precision Airstrike**: pick the target from above; two of GTA's B-11 Strikeforce jets carpet it |
+| 18 | **Attack Helicopter**: GTA's Hunter circles you for 60 s, firing at hostiles |
 | 22 | **AC-130**: 40 s on the gunship's guns, with MW2's HUD, from GTA's Titan 250 D circling above you |
 | 26 | **Chopper Gunner**: 40 s on the helicopter's turret, with MW2's HUD, from GTA's Hunter circling low |
 | 30 | **EMP**: the city's lights out, engines dead and aircraft down near you for 60 s |
@@ -144,7 +150,8 @@ The streak counts per life, and rewards you have not used are lost when you die 
 keeps them). The Tactical Nuke ends the run: its blast's kills count, then the streak starts over from zero and the
 rewards still held are cleared (nothing else can be called in while it is inbound). Each nuke also starts a new round: the score bar shows
 "Round N", one more after every nuke. "Spaced kill counts" off in the menu uses MW2's own counts (UAV 3 to Nuke 25); "All killstreaks" off
-uses MW2's rule of three picks (`Killstreak1..3`). Killstreaks never change your wanted level. In story missions
+uses MW2's rule of three picks (`Killstreak1..3`). Each one can also have your own kill count, 1 to 50
+(menu Killstreaks, `KillsUav` .. `KillsNuke`; "Default" keeps the counts above). Killstreaks never change your wanted level. In story missions
 they stay off unless "Killstreaks in story missions" is on (`KillstreaksInMissions=1`): then they count and can be
 called in there too, as a real risk: a strike or the EMP may kill someone the mission needs and fail it. The
 Tactical Nuke waits for free roam unless `NukeInMissions=1` ("Tactical Nuke in story missions too"). A cutscene
@@ -167,10 +174,10 @@ switch and six sections (right / A / Enter opens one, B / Backspace goes back):
 | Section | Settings |
 |---|---|
 | Weapons | weapon sets, random guns, primary / secondary, Stinger / Javelin missiles, spare ammo, grenades carried, lethal (frag / Semtex / C4 / Claymore / throwing knife), tactical (flashbang / stun / smoke), Scavenger, number keys, recoil, damage, tracers, MW2 attachments, shots (below), weapon volume |
-| Movement | reload while sprinting, MW2 movement, mouse sensitivity, invert look, field of view, third person, sprint speed and time, jump height, MW2's jump slowdown, fall damage, smooth collision, quick jump, forced first person |
+| Movement | reload while sprinting, MW2 movement, mouse sensitivity, invert look, field of view, gun height and distance, third person, sprint speed and time, jump height, MW2's jump slowdown, fall damage, smooth collision, quick jump, forced first person |
 | Parkour | slide (speed, length), dive, auto vault (from what height), mantle speed, high climb (up to what height), movement sounds |
 | HUD | MW2's HUD, stamina bar, crosshair, hitmarker, hit sounds, gun lighting, gun over radar, minimap follows view, body animation, debug overlay |
-| Killstreaks | killstreaks on / off, all ten or three picks, the three rewards, the EMP's kill count |
+| Killstreaks | killstreaks on / off, all ten or three picks, the three rewards, each one's own kill count |
 | Game | regenerating health, starting with CODV on, missions, police Juggernauts |
 
 Pausing, a cutscene or the menu keep the rounds you carry; a new life starts with full ammo.

@@ -78,10 +78,12 @@ impl Disk {
         for m in self.brass(row) {
             let _ = self.model(&m);
         }
-        for s in 0..v::SLOTS {
-            let n = row.s(&format!("xanim.{s}"));
-            if !n.is_empty() {
-                self.clip(n);
+        for prefix in ["xanim", "xanim_right", "xanim_left"] {
+            for s in 0..v::SLOTS {
+                let n = row.s(&format!("{prefix}.{s}"));
+                if !n.is_empty() {
+                    self.clip(n);
+                }
             }
         }
     }
@@ -122,10 +124,12 @@ impl Shared {
                     }
                 }
             }
-            // Its muzzle flash's sprites.
-            if !row.s("view_flash_fx").is_empty() {
-                for stem in flash::images(&self.0.dir.join("fx"), row.s("view_flash_fx")) {
-                    add("c", &stem);
+            // Its muzzle flash's sprites (the Riot Shield: a bullet's hit on it).
+            for fx in [row.s("view_flash_fx"), row.s("view_hit_fx")] {
+                if !fx.is_empty() {
+                    for stem in flash::images(&self.0.dir.join("fx"), fx) {
+                        add("c", &stem);
+                    }
                 }
             }
         }
@@ -157,6 +161,18 @@ pub struct Viewmodels {
     eject_tag: Option<usize>,
     eject_fx: String,
     brass: Vec<(String, usize)>,
+    /// An akimbo pair's left gun: its own muzzle flash and shell eject (the same effects, from its own tags;
+    /// its brass shares the rig's copies).
+    left_flashes: Flashes,
+    left_flash_tag: Option<usize>,
+    left_ejects: Flashes,
+    left_eject_tag: Option<usize>,
+    /// MW2's Riot Shield: a bullet's hit on it (impacts/riotshield_viewmodel_hit) at the shield (the hands'
+    /// tag_weapon), `hits` of them waiting for the next tick.
+    hit_flashes: Flashes,
+    hit_fx: String,
+    hit_tag: Option<usize>,
+    hits: u32,
 }
 
 impl Viewmodels {
@@ -176,6 +192,9 @@ impl Viewmodels {
         log(&format!("mw2: viewmodels for {} weapons in {}", rows.len(), dir.display()));
         let flashes = Flashes::new(dir.join("fx"));
         let ejects = Flashes::for_models(dir.join("fx"));
+        let left_flashes = Flashes::new(dir.join("fx"));
+        let hit_flashes = Flashes::new(dir.join("fx"));
+        let left_ejects = Flashes::for_models(dir.join("fx"));
         Some(Viewmodels {
             disk: Arc::new(Disk { dir, rows, models: Mutex::default(), clips: Mutex::default() }),
             rig: None,
@@ -192,6 +211,14 @@ impl Viewmodels {
             eject_tag: None,
             eject_fx: String::new(),
             brass: Vec::new(),
+            left_flashes,
+            left_flash_tag: None,
+            left_ejects,
+            left_eject_tag: None,
+            hit_flashes,
+            hit_fx: String::new(),
+            hit_tag: None,
+            hits: 0,
         })
     }
 
@@ -218,28 +245,49 @@ impl Viewmodels {
         let parts = disk.rows.get(dressed_as).unwrap_or(row);
         let hands = disk.model(row.s("hand_model"))?;
         let gun = disk.model(row.s("gun_model"))?;
-        let clips = (0..v::SLOTS)
-            .map(|s| {
-                let n = row.s(&format!("xanim.{s}")).to_owned();
-                if n.is_empty() { None } else { disk.clip(&n) }
-            })
-            .collect();
+        let clips_of = |prefix: &str| -> Vec<_> {
+            (0..v::SLOTS)
+                .map(|s| {
+                    let n = row.s(&format!("{prefix}.{s}")).to_owned();
+                    if n.is_empty() { None } else { disk.clip(&n) }
+                })
+                .collect()
+        };
+        let clips = clips_of("xanim");
         let hide: Vec<String> = parts.s("hide_tags").split(',').filter(|t| !t.is_empty()).map(str::to_owned).collect();
         // The rocket on a loaded launcher (the RPG-7's), when the setup imported it.
         let rocket = match row.s("rocket_model") {
             "" => None,
             n => disk.model(n).ok(),
         };
-        let mut rig = Rig::build_with_rocket(
-            id,
-            &hands,
-            &gun,
-            rocket.as_deref(),
-            &hide,
-            clips,
-            Timers::from_row(row),
-            PlacementFacts::from_row(row),
-        )?;
+        // An akimbo pair (the setup imported both hands' animations): MW2's two view models, one gun in each
+        // hand. Idle (slot 1) and fire (slot 3) in both hands, or the one gun as before.
+        let akimbo = [1, 3]
+            .iter()
+            .all(|s| !row.s(&format!("xanim_right.{s}")).is_empty() && !row.s(&format!("xanim_left.{s}")).is_empty());
+        let mut rig = if akimbo {
+            Rig::build_akimbo(
+                id,
+                &hands,
+                &gun,
+                &hide,
+                clips_of("xanim_right"),
+                clips_of("xanim_left"),
+                Timers::from_row(row),
+                PlacementFacts::from_row(row),
+            )?
+        } else {
+            Rig::build_with_rocket(
+                id,
+                &hands,
+                &gun,
+                rocket.as_deref(),
+                &hide,
+                clips,
+                Timers::from_row(row),
+                PlacementFacts::from_row(row),
+            )?
+        };
         // The brass its shell eject throws, when the gun has a tag_brass to throw it from.
         let mut brass = Vec::new();
         if rig.bone("tag_brass").is_some() {
@@ -269,8 +317,7 @@ impl Viewmodels {
     ) {
         if id == 0 {
             self.rig = None;
-            self.flashes.clear();
-            self.ejects.clear();
+            self.clear_effects();
             return;
         }
         if self.rig.as_ref().is_none_or(|r| r.weapon != id) {
@@ -285,7 +332,14 @@ impl Viewmodels {
                     self.flash_tag =
                         silenced.then(|| rig.bone("tag_flash_silenced")).flatten().or_else(|| rig.bone("tag_flash"));
                     self.flash_fx = row.map_or(String::new(), |r| r.s("view_flash_fx").to_owned());
+                    self.hit_fx = row.map_or(String::new(), |r| r.s("view_hit_fx").to_owned());
+                    self.hit_tag = if self.hit_fx.is_empty() { None } else { rig.bone("tag_weapon") };
                     self.eject_tag = rig.bone("tag_brass").filter(|_| !brass.is_empty());
+                    let left = rig.left();
+                    self.left_flash_tag = left.and_then(|l| {
+                        silenced.then(|| l.bone("tag_flash_silenced")).flatten().or_else(|| l.bone("tag_flash"))
+                    });
+                    self.left_eject_tag = left.and_then(|l| l.bone("tag_brass")).filter(|_| !brass.is_empty());
                     self.eject_fx = if self.eject_tag.is_some() {
                         row.map_or(String::new(), |r| r.s("view_eject_fx").to_owned())
                     } else {
@@ -306,7 +360,8 @@ impl Viewmodels {
                         self.meshes.push((self.mesh_id, Arc::clone(rig.mesh())));
                         self.weapon_mesh.insert(id, self.mesh_id);
                         log(&format!(
-                            "mw2: viewmodel {name}: {} bones, {} triangles, {} draws{}",
+                            "mw2: viewmodel {name}{}: {} bones, {} triangles, {} draws{}",
+                            if rig.is_akimbo() { " (akimbo: a gun in each hand)" } else { "" },
                             rig.bone_count(),
                             rig.mesh().indices.len() / 3,
                             rig.mesh().draws.len(),
@@ -329,12 +384,13 @@ impl Viewmodels {
         }
         if let Some(rig) = self.rig.as_mut() {
             rig.tick(player, frame, dt);
-            let tags: Vec<usize> = [self.flash_tag.unwrap_or(0), self.eject_tag.unwrap_or(0)].into();
+            let tags: Vec<usize> =
+                [self.flash_tag.unwrap_or(0), self.eject_tag.unwrap_or(0), self.hit_tag.unwrap_or(0)].into();
             let (bones, placed) = rig.skin_with_tags(&tags);
             self.bones = bones;
             // A shot of the gun in hand (not a grenade's throw view) flashes at its muzzle and throws its
-            // brass from the ejection port.
-            let shot = frame.fired && frame.offhand_view.is_none();
+            // brass from the ejection port; an akimbo pair's right gun here, its left one below.
+            let shot = frame.hand(false).fired && frame.offhand_view.is_none();
             let fire = (shot && !self.flash_fx.is_empty()).then_some(self.flash_fx.as_str());
             let eject = (shot && !self.eject_fx.is_empty()).then_some(self.eject_fx.as_str());
             let ps = &player.ps;
@@ -345,13 +401,49 @@ impl Viewmodels {
             self.flashes.tick(dt * 1000.0, flash_at, view, fire, log);
             self.ejects.set_floor(Some(ps.origin[2]));
             self.ejects.tick(dt * 1000.0, eject_at, view, eject, log);
+            // The left gun of a pair: the same effects from its own muzzle and ejection port.
+            let (mut left_flash_at, mut left_eject_at) = (None, None);
+            if let Some(l) = rig.left() {
+                let tags = [self.left_flash_tag.unwrap_or(0), self.left_eject_tag.unwrap_or(0)];
+                let (_, placed) = l.skin_with_tags(&tags);
+                left_flash_at = self.left_flash_tag.and(placed.first().copied());
+                left_eject_at = self.left_eject_tag.and(placed.get(1).copied());
+            }
+            let left_shot = frame.left.is_some_and(|p| p.left_fired) && frame.offhand_view.is_none();
+            let fire = (left_shot && !self.flash_fx.is_empty()).then_some(self.flash_fx.as_str());
+            let eject = (left_shot && !self.eject_fx.is_empty()).then_some(self.eject_fx.as_str());
+            self.left_flashes.tick(dt * 1000.0, left_flash_at, view, fire, log);
+            self.left_ejects.set_floor(Some(ps.origin[2]));
+            self.left_ejects.tick(dt * 1000.0, left_eject_at, view, eject, log);
+            // Bullets the Riot Shield stopped (shield_hit): MW2's hit on it, one a tick.
+            let hit_at = self.hit_tag.and(placed.get(2).copied());
+            let hit = (self.hits > 0 && hit_at.is_some() && !self.hit_fx.is_empty()).then_some(self.hit_fx.as_str());
+            self.hits = self.hits.saturating_sub(1);
+            self.hit_flashes.tick(dt * 1000.0, hit_at, view, hit, log);
             self.place_brass();
         }
     }
 
+    /// A bullet the Riot Shield stopped: MW2's hit on it at the next tick (none without the shield in hand).
+    pub fn shield_hit(&mut self) {
+        if !self.hit_fx.is_empty() {
+            self.hits = (self.hits + 1).min(3);
+        }
+    }
+
+    fn clear_effects(&mut self) {
+        self.hits = 0;
+        self.hit_flashes.clear();
+        self.flashes.clear();
+        self.ejects.clear();
+        self.left_flashes.clear();
+        self.left_ejects.clear();
+    }
+
     /// The brass in flight onto its copies' bones (newest first; copies left over stay collapsed).
     fn place_brass(&mut self) {
-        let thrown = self.ejects.thrown();
+        let mut thrown = self.ejects.thrown();
+        thrown.extend(self.left_ejects.thrown());
         for (model, first) in &self.brass {
             let mut slot = 0;
             for t in thrown.iter().rev().filter(|t| &*t.model == model.as_str()) {
@@ -377,7 +469,16 @@ impl Viewmodels {
 
     /// The muzzle flash this frame: sprites in the view model's space and lights in MW2's world.
     pub fn flash(&self) -> (Vec<flash::Quad>, Vec<flash::Light>) {
-        if self.rig.is_none() { (Vec::new(), Vec::new()) } else { self.flashes.draw() }
+        if self.rig.is_none() {
+            return (Vec::new(), Vec::new());
+        }
+        let (mut quads, mut lights) = self.flashes.draw();
+        for f in [&self.left_flashes, &self.hit_flashes] {
+            let (q, l) = f.draw();
+            quads.extend(q);
+            lights.extend(l);
+        }
+        (quads, lights)
     }
 
     /// The notetracks the view model crossed since the last call (F5a sounds).
@@ -389,8 +490,7 @@ impl Viewmodels {
     pub fn reset(&mut self) {
         self.rig = None;
         self.bones.clear();
-        self.flashes.clear();
-        self.ejects.clear();
+        self.clear_effects();
     }
 
     /// (mesh id, bones, ADS fraction, ADS zoom FOV) of the last tick.

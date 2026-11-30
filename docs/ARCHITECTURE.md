@@ -252,7 +252,7 @@ own reactions keep doing).
   the streak. `mw2hud.rs` draws the splash ("&&1 Kill Streak!", the earn hint with the key, the icon; the title
   with the splash table's glow as a soft halo) and the held reward's flipbook in action slot 4. ABI 8:
   `cv_killstreak_step` (hostile kills, death, mode off and the activation in; the reward called in out), options
-  `CV_OPT_KILLSTREAKS`, `CV_OPT_KS_SLOT1..3`, `CV_OPT_KS_EMP_KILLS`. Stage 1 implements the UAV and the EMP.
+  `CV_OPT_KILLSTREAKS`, `CV_OPT_KS_SLOT1..3`, `CV_OPT_KS_EMP_KILLS`, and each reward's own kill count (`CV_OPT_KS_KILLS_FIRST`). Stage 1 implements the UAV and the EMP.
 - **Host.** `gunplay` remembers the peds hit in the last 0.7 s and whether each was hostile while alive
   (`killstreak_rules.h`: police / SWAT / army ped types, `IS_PED_IN_COMBAT` with the player, a hate relationship,
   or damage to the player); a hostile one dying counts. `killstreak_feed` sends the kills, the death edge, the "4"
@@ -336,7 +336,8 @@ from about 480 ms to about 1 ms. Only the GPU upload of the new textures stays o
 
 - **Guns.** `codv-runtime/src/arms.rs` `MENU_GUNS` lists MW2's base guns (no attachments) in MW2's class order;
   those the player's MW2 has become the menu's list (`cv_mw2_gun_count` / `cv_mw2_gun_info`), and
-  `CV_OPT_MW2_PRIMARY` / `SECONDARY` put one in a slot (a fresh loadout; the new gun is raised).
+  `CV_OPT_MW2_PRIMARY` / `SECONDARY` put one in a slot (a fresh loadout; the new gun is raised). The menu's
+  attachment rows offer only what the slot's gun takes in the player's MW2 (`cv_mw2_gun_attachments`).
 - **Keys.** `NumberKeys` (on): 1 / 2 (GTA's first weapon-category controls, taken under MW2) take out the
   primary / secondary (weapon_request loadout slots). G throws the frag, V is MW2's melee (the held gun's knife;
   GTA's camera key on the keyboard, R3 on a pad), C flips MW2's third-person camera. The runtime still accepts

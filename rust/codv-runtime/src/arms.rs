@@ -72,7 +72,14 @@ pub const MENU_GUNS: &[&str] = &[
     "beretta",
     "deserteagle",
     "deserteaglegold",
+    // MW2's Riot Shield, a primary: after the guns (MENU_RANDOM_END); random picks bring it now and then
+    // among the sniper rifles (SHIELD_ODDS).
+    "riotshield",
 ];
+/// The end of the MENU_GUNS random guns come from (the Riot Shield after it).
+pub const MENU_RANDOM_END: usize = 38;
+/// Random guns: one roll in this many brings MW2's Riot Shield, in place of one of the sniper rifles (key 3).
+pub const SHIELD_ODDS: u32 = 4;
 /// MW2's attachments, as its multiplayer weapon names spell them, in the menu's order
 /// (CV_OPT_MW2_ATTACH_*: 0 none, then 1.. these). A gun with attachments is its own weapon in MW2:
 /// the base name, the attachments in alphabetical order, "_mp" (m4_acog_heartbeat_mp), with its own
@@ -113,8 +120,10 @@ pub fn attachment_parts<'a>(base: &str, name: &'a str) -> Option<Vec<&'a str>> {
     parts.iter().all(|p| ATTACHMENTS.contains(p)).then_some(parts)
 }
 
-/// The attachments a random gun never comes with until they work in CODV (akimbo shows one gun).
-pub const RANDOM_ATTACHMENTS_SKIPPED: &[&str] = &["akimbo"];
+/// Whether MW2 weapon `name` is an akimbo pair (a gun in each hand).
+pub fn is_akimbo(name: &str) -> bool {
+    name.split('_').any(|p| p == "akimbo")
+}
 
 /// How a random gun comes, as a roll of 0..100: bare below this, one attachment below the next, else two
 /// (the most a gun takes in MW2).
@@ -166,7 +175,7 @@ pub const FOUND_FRAGS: i32 = 2;
 /// Whether a MENU_GUNS base name is one of MW2's primaries (key 1: assault rifles, SMGs, LMGs, sniper rifles);
 /// the others are secondaries (key 2: shotguns, machine pistols, handguns).
 pub fn is_primary(base: &str) -> bool {
-    MENU_GUNS.iter().position(|&b| b == base).is_some_and(|i| i < MENU_PRIMARIES)
+    base == "riotshield" || MENU_GUNS.iter().position(|&b| b == base).is_some_and(|i| i < MENU_PRIMARIES)
 }
 
 /// A found-guns run (CV_SUPPLY_SCARCE until CV_OPT_SCARCE goes off): the loadout is what the player found, not
@@ -188,6 +197,8 @@ pub const MENU_LAUNCHERS: &[&str] = &["rpg", "at4", "stinger", "javelin", "m79"]
 pub const SET_SIZE: usize = 3;
 /// The number keys' groups (keys 1, 2, 3 and 5): primaries, secondaries, snipers, launchers.
 pub const SETS: usize = 4;
+/// The snipers' group (key 3), where a Riot Shield picked as the primary goes with weapon sets.
+const SET_SNIPERS: usize = 2;
 /// The thrown grenade on MW2's frag button by default.
 pub const FRAG: &str = "frag_grenade_mp";
 /// What the frag button can carry (CV_OPT_LETHAL's index): MW2's frag, or the Semtex, the C4 or the
@@ -211,6 +222,9 @@ const BUTTON_ATTACK: u32 = 0x1;
 const BUTTON_MELEE: u32 = 0x4;
 const BUTTON_ADS: u32 = 0x800;
 const BUTTON_FRAG: u32 = 0x4000;
+const BUTTON_THROW: u32 = 0x80000;
+/// MW2's weapon type of the Riot Shield (weapon_iw4::WEAPTYPE_SHIELD).
+const WEAPTYPE_SHIELD: i32 = 3;
 
 /// What the trigger does (CS-style number keys): the gun, the knife, the frag.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -228,6 +242,11 @@ fn xorshift(state: &mut u32) -> u32 {
     x ^= x << 5;
     *state = x.max(1);
     x
+}
+
+/// MW2's Riot Shield among the menu's guns (None: the player's MW2 has none).
+fn at_shield(menu: &[u32], arsenal: &Arsenal) -> Option<u32> {
+    menu.iter().copied().find(|&id| arsenal.gun(id).is_some_and(|g| g.facts.weap_type == WEAPTYPE_SHIELD))
 }
 
 fn pick(rng: &mut u32, list: &[u32]) -> u32 {
@@ -295,6 +314,8 @@ pub struct Arms {
     rng: u32,
     /// The attachments asked for, primary [0] and secondary [1], two each (0 none, 1.. ATTACHMENTS).
     attach: [[usize; 2]; 2],
+    /// MW2's Riot Shield is the primary picked (with weapon sets it leads key 3; it takes no attachment).
+    shield_picked: bool,
     /// CODV's weapon sets: the loadout is SETS groups back to back (`set_len` guns each), a number
     /// key takes its group's last gun and, pressed again, the group's next one.
     pub sets: bool,
@@ -443,6 +464,7 @@ impl Arms {
             kills: 0,
             rng,
             attach: [[0; 2]; 2],
+            shield_picked: false,
             sets: false,
             reload_sprint: false,
             set_len: [0; SETS],
@@ -612,13 +634,37 @@ impl Arms {
         self.randomize()
     }
 
+    /// Whether weapon `id` is MW2's Riot Shield.
+    fn is_shield(&self, id: u32) -> bool {
+        self.arsenal.gun(id).is_some_and(|g| g.facts.weap_type == WEAPTYPE_SHIELD)
+    }
+
+    /// Where MW2's Riot Shield is (mw2::CV_MOVE_SHIELD_*): up in front while it is the gun in hand, on the
+    /// back while it is carried and something else is in hand (the knife, a grenade, another gun); 0 without
+    /// one.
+    pub fn shield_flags(&self) -> u32 {
+        if self.hand == Hand::Gun && self.is_shield(self.shown) {
+            crate::mw2::CV_MOVE_SHIELD_FRONT
+        } else if self.loadout.iter().any(|&id| self.is_shield(id)) {
+            crate::mw2::CV_MOVE_SHIELD_BACK
+        } else {
+            0
+        }
+    }
+
     /// The player's buttons as the weapon takes them: with the knife the
     /// trigger is MW2's melee, with the frag in hand it is the frag button
-    /// (hold to cook, release to throw); neither aims down sights.
+    /// (hold to cook, release to throw); neither aims down sights. An akimbo
+    /// pair does not aim down sights either (MW2's dual wield has no sights):
+    /// the aim button is MW2's throw button there, the right gun's trigger
+    /// (the attack button fires the left one).
     pub fn map_buttons(&self, buttons: u32) -> u32 {
         let attack = buttons & BUTTON_ATTACK != 0;
         let rest = buttons & !(BUTTON_ATTACK | BUTTON_ADS);
         match self.hand {
+            Hand::Gun if self.arsenal.gun(self.shown).is_some_and(|g| is_akimbo(&g.name)) => {
+                (buttons & !BUTTON_ADS) | if buttons & BUTTON_ADS != 0 { BUTTON_THROW } else { 0 }
+            }
             Hand::Gun => buttons,
             Hand::Knife => rest | if attack { BUTTON_MELEE } else { 0 },
             Hand::Grenade => rest | if attack { BUTTON_FRAG } else { 0 },
@@ -689,6 +735,16 @@ impl Arms {
             let id = *self.loadout.first()?;
             return self.arsenal.gun(id).map(|g| g.name.clone());
         }
+        if slot == 0 && self.shield_picked {
+            // MW2's Riot Shield takes no attachment; with weapon sets key 1's gun is not the pick.
+            self.attach[slot][which] = value;
+            return self
+                .menu
+                .iter()
+                .find(|&&id| self.is_shield(id))
+                .and_then(|&id| self.arsenal.gun(id))
+                .map(|g| g.name.clone());
+        }
         let at = if self.sets { self.set_start(slot) } else { slot };
         if self.attach[slot][which] == value {
             // Unchanged (the options applied again): the gun keeps what it has, a random gun its random
@@ -714,8 +770,22 @@ impl Arms {
         self.arsenal.gun(id).map(|g| g.name.clone())
     }
 
+    /// The attachments menu gun `index` takes on its own in the player's MW2: bit `k` for ATTACHMENTS[k - 1]
+    /// (`base_attachment_mp` imported); 0 for no such gun.
+    pub fn menu_attachments(&self, index: usize) -> u32 {
+        let Some(gun) = self.menu.get(index).and_then(|&id| self.arsenal.gun(id)) else { return 0 };
+        let base = base_name(&gun.name);
+        let mut mask = 0u32;
+        for (k, &a) in ATTACHMENTS.iter().enumerate() {
+            if self.arsenal.id(&variant_name(base, &[a])).is_some() {
+                mask |= 1 << (k + 1);
+            }
+        }
+        mask
+    }
+
     /// A random gun's attachments (random guns, weapon sets): a random pick of the variants the player's MW2
-    /// has of it (pick_variant; none of RANDOM_ATTACHMENTS_SKIPPED). The menu's attachments are for chosen
+    /// has of it (pick_variant; akimbo pairs too). The menu's attachments are for chosen
     /// guns: the host leaves them out with random guns.
     fn random_dress(&mut self, id: u32) -> u32 {
         let Some(gun) = self.arsenal.gun(id) else { return id };
@@ -727,7 +797,7 @@ impl Arms {
             .filter(|g| base_name(&g.name) == base)
             .filter_map(|g| {
                 let parts = attachment_parts(&base, &g.name)?;
-                if parts.len() > 2 || parts.iter().any(|p| RANDOM_ATTACHMENTS_SKIPPED.contains(p)) {
+                if parts.len() > 2 {
                     return None;
                 }
                 Some((self.arsenal.id(&g.name)?, parts.len()))
@@ -742,21 +812,30 @@ impl Arms {
         }
         let Some(&id) = self.menu.get(index) else { return false };
         let id = if slot < 2 { self.dressed(slot, id) } else { id };
+        if slot == 0 {
+            self.shield_picked = self.is_shield(id);
+        }
         if self.sets {
-            // Weapon sets: the gun leads its group (swapped in when the group already has it).
-            if self.set_len.get(slot).is_none_or(|&l| l == 0) {
+            // Weapon sets: the gun leads its group (swapped in when the group already has it). MW2's Riot
+            // Shield picked as the primary leads key 3, with the sniper rifles: key 1 keeps its gun to shoot.
+            let group = if slot == 0 && self.shield_picked { SET_SNIPERS } else { slot };
+            if self.set_len.get(group).is_none_or(|&l| l == 0) {
                 return false;
             }
-            let at = self.set_start(slot);
-            if self.loadout[at] == id {
-                return true;
+            // A gun picked again: a shield left leading key 3 gives its place back to a sniper rifle.
+            let mut changed = slot == 0 && !self.shield_picked && self.shield_off_snipers();
+            let at = self.set_start(group);
+            if self.loadout[at] != id {
+                if let Some(j) = self.loadout.iter().position(|&x| x == id) {
+                    self.loadout.swap(at, j);
+                } else {
+                    self.loadout[at] = id;
+                }
+                changed = true;
             }
-            if let Some(j) = self.loadout.iter().position(|&x| x == id) {
-                self.loadout.swap(at, j);
-            } else {
-                self.loadout[at] = id;
+            if changed {
+                self.fresh();
             }
-            self.fresh();
             return true;
         }
         while self.loadout.len() <= slot {
@@ -768,6 +847,34 @@ impl Arms {
         self.loadout[slot] = id;
         self.fresh();
         true
+    }
+
+    /// One random roll in SHIELD_ODDS (none when there are no `places`): which of `places` the Riot Shield
+    /// takes.
+    fn shield_roll(&mut self, places: usize) -> Option<usize> {
+        if places == 0 || pick(&mut self.rng, &(0..SHIELD_ODDS).collect::<Vec<_>>()) != 0 {
+            return None;
+        }
+        Some(pick(&mut self.rng, &(0..places as u32).collect::<Vec<_>>()) as usize)
+    }
+
+    /// Weapon sets: a Riot Shield in key 3's group becomes a random sniper rifle the loadout does not carry
+    /// yet. Whether one did.
+    fn shield_off_snipers(&mut self) -> bool {
+        let Some(&len) = self.set_len.get(SET_SNIPERS) else { return false };
+        let start = self.set_start(SET_SNIPERS);
+        let snipers = self.menu_pool(MENU_SNIPERS..MENU_PRIMARIES);
+        let mut changed = false;
+        for at in start..start + len {
+            if !self.loadout.get(at).is_some_and(|&id| self.is_shield(id)) {
+                continue;
+            }
+            let free: Vec<u32> = snipers.iter().copied().filter(|id| !self.loadout.contains(id)).collect();
+            let Some(id) = (!free.is_empty()).then(|| pick(&mut self.rng, &free)) else { continue };
+            self.loadout[at] = id;
+            changed = true;
+        }
+        changed
     }
 
     /// A random primary (assault rifle, SMG or LMG, never a sniper), a
@@ -782,7 +889,7 @@ impl Arms {
             MENU_GUNS[range].iter().filter_map(|b| self.arsenal.id(&format!("{b}_mp"))).collect()
         };
         let (primaries, secondaries, snipers) =
-            (pool(0..MENU_SNIPERS), pool(MENU_PRIMARIES..MENU_GUNS.len()), pool(MENU_SNIPERS..MENU_PRIMARIES));
+            (pool(0..MENU_SNIPERS), pool(MENU_PRIMARIES..MENU_RANDOM_END), pool(MENU_SNIPERS..MENU_PRIMARIES));
         let launchers: Vec<u32> = MENU_LAUNCHERS.iter().filter_map(|b| self.arsenal.id(&format!("{b}_mp"))).collect();
         if primaries.is_empty() || secondaries.is_empty() {
             return None;
@@ -806,6 +913,11 @@ impl Arms {
             // Each gun with random attachments (MW2's variants).
             for id in loadout.iter_mut() {
                 *id = self.random_dress(*id);
+            }
+            // Now and then the Riot Shield among the sniper rifles (key 3).
+            let start = self.set_len[..SET_SNIPERS].iter().sum::<usize>();
+            if let Some(at) = self.shield_roll(self.set_len[SET_SNIPERS]) {
+                loadout[start + at] = at_shield(&self.menu, &self.arsenal).unwrap_or(loadout[start + at]);
             }
             self.loadout = loadout;
             self.fresh();
@@ -832,6 +944,13 @@ impl Arms {
         // Each gun with its attachments (MW2's variants; the launcher has none).
         for id in loadout.iter_mut() {
             *id = self.random_dress(*id);
+        }
+        // Now and then the Riot Shield in the sniper rifle's place (key 3).
+        if loadout.len() > SET_SNIPERS
+            && self.shield_roll(1).is_some()
+            && let Some(id) = at_shield(&self.menu, &self.arsenal)
+        {
+            loadout[SET_SNIPERS] = id;
         }
         self.loadout = loadout;
         self.fresh();
@@ -1005,7 +1124,7 @@ impl Arms {
     /// the options had set waits for scarce_end. Its name; None when the player's MW2 has no handgun (then
     /// the carried guns are only cut down to a magazine and one spare each).
     pub fn scarce_start(&mut self) -> Option<String> {
-        let handguns = self.menu_pool(MENU_HANDGUNS..MENU_GUNS.len());
+        let handguns = self.menu_pool(MENU_HANDGUNS..MENU_RANDOM_END);
         if handguns.is_empty() {
             if let Some(g) = self.gunner.as_mut() {
                 g.scarce(&self.arsenal);
@@ -1227,8 +1346,12 @@ impl Arms {
             out.equip_hash = gta;
             self.equipped = gta;
         }
-        for (slot, s) in out.shots.iter_mut().zip(&f.shots) {
+        out.left_shots = 0;
+        for (i, (slot, s)) in out.shots.iter_mut().zip(&f.shots).enumerate() {
             *slot = CvShot { weapon: s.weapon, yaw: s.yaw, pitch: s.pitch, gta_hash: gta };
+            if s.left {
+                out.left_shots |= 1 << i;
+            }
         }
         out.shot_count = f.shots.len().min(CV_MAX_SHOTS) as u32;
         out.ammo_used = u32::from(f.fired);
@@ -1320,6 +1443,12 @@ mod tests {
     }
 
     #[test]
+    fn akimbo_pairs_are_told_by_name() {
+        assert!(is_akimbo("glock_akimbo_mp") && is_akimbo("pp2000_akimbo_fmj_mp"));
+        assert!(!is_akimbo("glock_mp") && !is_akimbo("m4_reflex_mp"));
+    }
+
+    #[test]
     fn variants_name_their_attachments() {
         assert_eq!(attachment_parts("m4", "m4_mp"), Some(vec![]));
         assert_eq!(attachment_parts("m4", "m4_acog_silencer_mp"), Some(vec!["acog", "silencer"]));
@@ -1359,6 +1488,9 @@ mod tests {
         assert_eq!(MENU_GUNS[MENU_PRIMARIES], "spas12");
         assert_eq!(MENU_GUNS[MENU_MACHINE_PISTOLS], "pp2000");
         assert_eq!(MENU_GUNS[MENU_HANDGUNS], "usp");
+        assert_eq!(MENU_GUNS[MENU_RANDOM_END - 1], "deserteaglegold");
+        assert_eq!(MENU_GUNS[MENU_RANDOM_END..], ["riotshield"]);
+        assert!(is_primary("riotshield"));
         // Key 1 the primaries, key 2 the secondaries, as MW2 has them.
         assert!(is_primary("m4") && is_primary("uzi") && is_primary("m240") && is_primary("barrett"));
         assert!(!is_primary("spas12") && !is_primary("glock") && !is_primary("usp") && !is_primary("rpg"));

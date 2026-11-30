@@ -35,6 +35,13 @@ pub struct Gun {
 }
 
 impl Gun {
+    /// An akimbo pair (MW2's dual wield: a gun in each hand, each its own trigger, magazine and animations).
+    pub fn akimbo(&self) -> bool {
+        self.name.split('_').any(|p| p == "akimbo")
+    }
+}
+
+impl Gun {
     pub fn string(&self, key: &str) -> &str {
         self.strings.iter().find(|(k, _)| k == key).map_or("", |(_, v)| v.as_str())
     }
@@ -206,7 +213,8 @@ fn combat_facts(r: &Row, global: [f32; HITLOCS]) -> Result<WeaponCombatFacts, w:
     let burst = w::FireType::from_i32(fire_type).is_ok_and(|t| t.is_burst());
     let input = w::CapturedCombatInput {
         dual_wield: false,
-        fire_melees: false,
+        // MW2's Riot Shield: the trigger bashes with it.
+        fire_melees: r.i("weap_type") == w::WEAPTYPE_SHIELD,
         fire_time_ms: r.i("fire_time_ms"),
         fire_delay_ms: r.i("fire_delay_ms"),
         raise_time_ms: r.i("raise_time_ms"),
@@ -458,6 +466,21 @@ pub struct Shot {
     pub weapon: u32,
     pub yaw: f32,
     pub pitch: f32,
+    /// Fired by an akimbo pair's left gun.
+    pub left: bool,
+}
+
+/// An akimbo pair's frame: which gun fired, and the left gun's own magazine, animation and kick (the
+/// GunFrame's are the right gun's).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AkimboFrame {
+    pub right_fired: bool,
+    pub left_fired: bool,
+    pub clip: i32,
+    pub weap_anim: i32,
+    pub weaponstate: i32,
+    pub weapon_time: i32,
+    pub gun_kick: Option<[f32; 2]>,
 }
 
 /// What a frame of the weapon did.
@@ -502,6 +525,28 @@ pub struct GunFrame {
     pub thrown: Option<(u32, Option<i32>)>,
     /// A cooked grenade went off in the hand this tick.
     pub cooked_off: Option<u32>,
+    /// An akimbo pair in hand: the left gun (None: one gun). `fired` is either gun's shot.
+    pub left: Option<AkimboFrame>,
+}
+
+impl GunFrame {
+    /// One gun's frame of an akimbo pair (the left: its shot, magazine, animation and kick; the right: its
+    /// shot); with one gun, the frame itself.
+    pub fn hand(&self, left: bool) -> GunFrame {
+        let Some(l) = self.left else { return self.clone() };
+        let mut f = GunFrame { left: None, ..self.clone() };
+        if left {
+            f.fired = l.left_fired;
+            f.clip = l.clip;
+            f.weap_anim = l.weap_anim;
+            f.weaponstate = l.weaponstate;
+            f.weapon_time = l.weapon_time;
+            f.gun_kick = l.gun_kick;
+        } else {
+            f.fired = l.right_fired;
+        }
+        f
+    }
 }
 
 /// The player's guns: a hand ticking the held weapon, the ammo of each
@@ -524,6 +569,8 @@ pub struct Gunner {
     /// Per loadout gun: its underbarrel weapon (0 none), carried with it.
     alternates: Vec<u32>,
     ammo: Vec<(u32, i32, i32)>,
+    /// Akimbo pairs' left magazines (a pair not in it yet: a full one). The spare rounds are shared.
+    left_clips: Vec<(u32, i32)>,
     used: Vec<u32>,
     want: u32,
     /// The switch asked for is MW2's to the underbarrel weapon or back (its own drop and raise).
@@ -578,6 +625,7 @@ impl Gunner {
             loadout,
             alternates,
             ammo,
+            left_clips: Vec::new(),
             used: vec![first],
             want: first,
             alt_switch: false,
@@ -748,6 +796,7 @@ impl Gunner {
 
     /// Refills every carried weapon (a new life, an ammo pickup).
     pub fn refill(&mut self, arsenal: &Arsenal) {
+        self.left_clips.clear();
         for (id, clip, stock) in &mut self.ammo {
             let (c, _, s) = w::spawn_clip_stock(&arsenal.gun(*id).unwrap().facts, 0);
             *clip = (*clip).max(c);
@@ -757,6 +806,20 @@ impl Gunner {
         if let Some(&(_, c, s)) = self.ammo.iter().find(|a| a.0 == held) {
             self.hands[0].clip = c;
             self.hands[0].stock = s;
+        }
+    }
+
+    /// Akimbo pair `id`'s left magazine.
+    fn left_clip(&self, arsenal: &Arsenal, id: u32) -> i32 {
+        self.left_clips
+            .iter()
+            .find(|a| a.0 == id)
+            .map_or_else(|| arsenal.gun(id).map_or(0, |g| w::spawn_clip_stock(&g.facts, 0).0), |a| a.1)
+    }
+    fn set_left_clip(&mut self, id: u32, clip: i32) {
+        match self.left_clips.iter_mut().find(|a| a.0 == id) {
+            Some(a) => a.1 = clip,
+            None => self.left_clips.push((id, clip)),
         }
     }
 
@@ -856,6 +919,18 @@ impl Gunner {
         let (clip, stock) = self.ammo_of(held);
         self.hands[0].clip = clip;
         self.hands[0].stock = stock;
+        // An akimbo pair: MW2's second hand (playerstate lastWeaponHand 1), the left gun with its own state and
+        // magazine, raised with the right; the attack button fires it, the throw button the right one.
+        let akimbo = gun.akimbo();
+        let last_hand = i32::from(akimbo);
+        if akimbo {
+            if self.hands[1].weapon != held {
+                self.hands[1] = WeaponHandState { hand_index: 1, clip: self.left_clip(arsenal, held), ..self.hands[0] };
+            }
+            self.hands[1].stock = stock;
+        } else {
+            self.hands[1] = WeaponHandState::default();
+        }
         let target = if self.want != 0 { self.want } else { held };
         let target_facts = arsenal.gun(target).map_or(facts, |g| g.facts);
         let mut cmd = w::WeaponCmd {
@@ -868,7 +943,7 @@ impl Gunner {
             weap_flags: ps.weap_flags,
             pm_type: ps.pm_type,
             e_flags: ps.e_flags,
-            last_weapon_hand: 0,
+            last_weapon_hand: last_hand,
             f_weapon_pos_frac: ps.f_weapon_pos_frac,
             is_in_air: ps.ground_entity_num == playerstate_iw4::ENTITYNUM_NONE,
             cmd_weapon_owned: self.loadout.contains(&target) || self.alternates.contains(&target),
@@ -917,7 +992,7 @@ impl Gunner {
             cmd.offhand.offhand_secondary = r.offhand_class;
             cmd.offhand.inventory[1] = r;
         }
-        let events = w::weapon_hands(&mut self.hands, &facts, &mut cmd, 0);
+        let events = w::weapon_hands(&mut self.hands, &facts, &mut cmd, last_hand);
         self.off_hand_index = cmd.offhand.off_hand_index;
         self.grenade_time_left = cmd.offhand.grenade_time_left;
         // The playerstate keeps them too (the HUD's cooking reticle reads them).
@@ -943,6 +1018,15 @@ impl Gunner {
         ps.weapon_delay = hand.weapon_delay;
         ps.weap_anim = hand.weap_anim;
         ps.weapon_restrict_kick_time = hand.weapon_restrict_kick_time;
+        ps.last_weapon_hand = last_hand;
+        let left = self.hands[1];
+        ps.weap_anim_secondary = if akimbo { left.weap_anim } else { 0 };
+        ps.weaponstate_secondary = if akimbo { left.weaponstate } else { 0 };
+        ps.weapon_time_secondary = if akimbo { left.weapon_time } else { 0 };
+        ps.weapon_delay_secondary = if akimbo { left.weapon_delay } else { 0 };
+        if akimbo {
+            self.set_left_clip(held, left.clip);
+        }
         ps.pm_flags = cmd.pm_flags | if sprint_hidden { pm_flags::SPRINTING } else { 0 };
         ps.weap_flags = cmd.weap_flags;
         // Ammo: the hand's rounds belong to the weapon it held when the tick began.
@@ -958,17 +1042,27 @@ impl Gunner {
         let clip_key = w::clip_table_key(facts.clip_index, held);
         let ammo_key = w::ammo_table_key(facts.ammo_index, held);
         let _ = w::set_clip_for_hand(&mut ps.ammoclip, clip_key, 0, hand.clip);
+        if akimbo {
+            let _ = w::set_clip_for_hand(&mut ps.ammoclip, clip_key, 1, left.clip);
+        }
         let _ = w::set_ammo_not_in_clip(&mut ps.ammo, ammo_key, hand.stock);
 
         let ads = ps.f_weapon_pos_frac.clamp(0.0, 1.0);
         let view_height = ps.view_height_current;
+        let mut pair = AkimboFrame::default();
         for (h, event) in events.iter().flatten() {
-            if *h != 0 {
+            let from_left = *h != 0;
+            if from_left && !akimbo {
                 continue;
             }
             match *event {
                 w::WeaponTickEvent::ShotAccepted { .. } => {
                     out.fired = true;
+                    if from_left {
+                        pair.left_fired = true;
+                    } else {
+                        pair.right_fired = true;
+                    }
                     w::add_aim_spread_fire(&mut ps.aim_spread_scale, ps.f_weapon_pos_frac, facts.hip_spread_fire_add);
                     let cone = w::get_spread_for_weapon(
                         view_height,
@@ -978,10 +1072,16 @@ impl Gunner {
                         1.0,
                     );
                     let spread = w::fire_weapon_spread_degrees(cone, facts.ads_spread, ads, ps.aim_spread_scale);
-                    let reduce = hand.weapon_restrict_kick_time > 0;
-                    out.gun_kick = Some(self.seed_kick(&gun.kick, ads, ps.weap_flags, reduce));
+                    let reduce = self.hands[usize::from(from_left)].weapon_restrict_kick_time > 0;
+                    let kick = Some(self.seed_kick(&gun.kick, ads, ps.weap_flags, reduce));
+                    if from_left {
+                        pair.gun_kick = kick;
+                    } else {
+                        out.gun_kick = kick;
+                    }
                     for _ in 0..facts.shots_per_fire.max(1) {
-                        out.shots.push(self.spread_shot(held, spread));
+                        let shot = self.spread_shot(held, spread);
+                        out.shots.push(Shot { left: from_left, ..shot });
                     }
                 }
                 w::WeaponTickEvent::EmptyClick => out.empty_click = true,
@@ -1020,6 +1120,15 @@ impl Gunner {
         out.kick = [-self.kick_angles[0], -self.kick_angles[1]];
         out.weap_anim = self.hands[0].weap_anim;
         out.frags = self.frags();
+        // The pair still in hand after the tick (a switch away ends it).
+        if akimbo && held_now == held {
+            let l = self.hands[1];
+            pair.clip = l.clip;
+            pair.weap_anim = l.weap_anim;
+            pair.weaponstate = l.weaponstate;
+            pair.weapon_time = l.weapon_time;
+            out.left = Some(pair);
+        }
         out
     }
 
@@ -1033,7 +1142,7 @@ impl Gunner {
         // The kicked view is where the player sees the crosshair.
         let yaw = right.atan().to_degrees() - self.kick_angles[1];
         let pitch = up.atan2((1.0 + right * right).sqrt()).to_degrees() - self.kick_angles[0];
-        Shot { weapon, yaw, pitch }
+        Shot { weapon, yaw, pitch, left: false }
     }
 
     /// Seeds the camera kick; returns the gun (viewmodel) kick peak, degrees.

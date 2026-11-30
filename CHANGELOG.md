@@ -6,6 +6,50 @@ noted with each release: a host and a runtime only work together on the same ABI
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-30
+
+Runtime ABI 10, unchanged (new optional exports `cv_mw2_gun_attachments`, `cv_mw2_melee_damage` and
+`cv_mw2_shield_hit`; `CvOutput`'s reserved field now marks the akimbo left gun's shots; two new move flags for the
+Riot Shield; options 60 to 69 for the killstreak kill counts; an older host leaves them alone). **Run the setup
+again** to install it: it now also imports the Riot Shield, both hands' akimbo animations and the shield's hit
+effect and sounds (your `CodVLegacy.ini` settings are kept).
+
+### Added
+- The Riot Shield, MW2's last missing weapon: pick it as the primary (with weapon sets it sits on 3 with the sniper
+  rifles) or get it now and then from random guns. The trigger bashes with it (MW2's damage: two bashes). Held up,
+  it stops gunfire while every armed enemy in sight is in front of you; carried on the back with another weapon
+  in hand, while they are all behind you. Bullets it stops spark on it with MW2's hit and sound. Run the setup
+  again to import it. Third person does not show it yet.
+- Akimbo: a gun in each hand, as MW2's dual wield (pistols, machine pistols, SMGs and the Ranger and Model 1887
+  shotguns). The attack button (RT, left mouse) fires the left gun and the aim button (LT, right mouse) the right
+  one; each has its own magazine, reload, muzzle flash, brass, tracer side and row of rounds on the HUD, and the
+  spare rounds are shared. There is no aiming down the sights with a pair, as in MW2. Random guns can now come
+  akimbo too. Run the setup again to import both hands' animations.
+- Your own kill count for each killstreak (menu Killstreaks, `KillsUav` .. `KillsNuke`, 1 to 50). "Default" keeps
+  the spaced counts, or MW2's with them off. It replaces the EMP-only setting (`EmpKills`).
+- The flashlight on a controller: Back + Y turns it on and off (`FlashlightChord`).
+- Gun height: the gun higher or lower on screen, as MW2's `cg_gun_z` (menu Movement, `GunHeight`, -4 to 4 inches,
+  0 by default). It goes back in place as you aim, so the sights still line up; the muzzle flash follows it.
+- Gun distance: the gun further away or closer, as MW2's `cg_gun_x` (menu Movement, `GunDistance`, -4 to 6 inches,
+  0 by default). Like the height, it goes back in place as you aim.
+
+### Changed
+- The Attack Helicopter is GTA's Hunter (its attack helicopter) instead of the Buzzard. On a game without it, or
+  when it does not spawn, the Buzzard comes.
+- The Precision Airstrike flies GTA's B-11 Strikeforce (an A-10 with a bomb bay) instead of the Lazer. On a game
+  without it, or when it does not spawn, the Lazer flies the strike.
+- The story mission options sit together in the menu's Game section: "CODV on during story missions" (was
+  "Active during missions"), "Killstreaks in story missions" and "Tactical Nuke in story missions too" (were in
+  Killstreaks). The INI keys are the same.
+- The menu's attachment rows name the gun they go on ("Secondary attachment (Glock 18)") and offer only what that
+  gun takes in your MW2, so an attachment can no longer land on a gun without it (an older pick it lacks shows
+  "not offered").
+
+### Known issues
+- The Riot Shield does not show in third person yet.
+- GTA cannot tell where a bullet came from, so the Riot Shield only protects while every armed enemy in sight is
+  on its side; with one elsewhere, every shot hurts.
+
 ## [0.6.0] - 2026-11-25
 
 Runtime ABI 10, unchanged (the view model frame's first reserved field now names the brass bones; an older host
@@ -321,7 +365,8 @@ First public release. Runtime ABI 10.
 - CODV's own missiles have no in-flight sound yet.
 - GTA V Enhanced and GTA Online are not supported.
 
-[Unreleased]: https://github.com/PurpleDarkO/CODV/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/PurpleDarkO/CODV/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/PurpleDarkO/CODV/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/PurpleDarkO/CODV/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/PurpleDarkO/CODV/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/PurpleDarkO/CODV/compare/v0.3.1...v0.4.0

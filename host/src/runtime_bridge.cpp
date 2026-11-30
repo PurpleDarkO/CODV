@@ -50,6 +50,9 @@ bool RuntimeBridge::Load(const wchar_t* dllPath, const std::string& dataRoot, co
     splash_ = reinterpret_cast<CvMw2SplashFn>(GetProcAddress(module_, "cv_mw2_splash"));
     text_ = reinterpret_cast<CvMw2TextFn>(GetProcAddress(module_, "cv_mw2_text"));
     blockedWhy_ = reinterpret_cast<CvMw2BlockedWhyFn>(GetProcAddress(module_, "cv_mw2_blocked_why"));
+    gunAttachments_ = reinterpret_cast<CvMw2GunAttachmentsFn>(GetProcAddress(module_, "cv_mw2_gun_attachments"));
+    meleeDamage_ = reinterpret_cast<CvMw2MeleeDamageFn>(GetProcAddress(module_, "cv_mw2_melee_damage"));
+    shieldHit_ = reinterpret_cast<CvMw2ShieldHitFn>(GetProcAddress(module_, "cv_mw2_shield_hit"));
     scorebar_ = reinterpret_cast<CvMw2ScorebarFn>(GetProcAddress(module_, "cv_mw2_scorebar"));
     boardNotice_ = reinterpret_cast<CvMw2BoardNoticeFn>(GetProcAddress(module_, "cv_mw2_board_notice"));
     aliasLoop_ = reinterpret_cast<CvAliasLoopFn>(GetProcAddress(module_, "cv_alias_loop"));
@@ -189,6 +192,11 @@ std::vector<CvWeaponInfo> RuntimeBridge::Mw2Guns() const {
     return out;
 }
 
+std::uint32_t RuntimeBridge::Mw2GunAttachments(std::uint32_t index) const {
+    if (!runtime_ || !gunAttachments_) return ~0u;
+    return gunAttachments_(runtime_, index);
+}
+
 std::string RuntimeBridge::Mw2GunLabel(std::uint32_t index) const {
     if (!runtime_) return {};
     CvWeaponInfo w{};
@@ -280,6 +288,14 @@ bool RuntimeBridge::WeaponNumbers(const char* name, CvWeaponNumbers& out) const 
     out = CvWeaponNumbers{};
     out.size = sizeof(out);
     return runtime_ && weaponNumbers_(runtime_, name, &out) != 0;
+}
+
+float RuntimeBridge::MeleeDamage(const char* name) const {
+    return runtime_ && meleeDamage_ ? meleeDamage_(runtime_, name) : 0.0f;
+}
+
+void RuntimeBridge::ShieldHit() {
+    if (runtime_ && shieldHit_) shieldHit_(runtime_);
 }
 
 std::uint32_t RuntimeBridge::LockKind() const { return runtime_ ? lockKind_(runtime_) : CV_LOCK_NONE; }

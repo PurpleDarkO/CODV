@@ -133,7 +133,7 @@ void Draw(const Model& m) {
         if (!sel && r > 0) Rect(kLeft + kPad, ry, kWidth - 2 * kPad, 0.001f, Rgba{40, 44, 40, 255}); // a hairline between rows
         const Rgba label = sel ? kInk : kText;
         const float ty = ry + 0.0065f;
-        Text(it.label, kLeft + kPad, ty, 0.33f, kFontChalet, label);
+        Text(it.Shown(), kLeft + kPad, ty, 0.33f, kFontChalet, label);
         const float right = kLeft + kWidth - kPad;
         switch (it.kind) {
         case Item::Kind::Section: {

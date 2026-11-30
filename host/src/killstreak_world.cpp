@@ -129,6 +129,12 @@ bool Model(Hash model) {
     return false;
 }
 
+Hash FirstModel(std::initializer_list<Hash> models) {
+    for (Hash m : models)
+        if (Call<BOOL>(gta::IS_MODEL_IN_CDIMAGE, m) && Call<BOOL>(gta::IS_MODEL_VALID, m)) return m;
+    return 0;
+}
+
 bool Ptfx(const char* asset) {
     if (Call<BOOL>(gta::HAS_NAMED_PTFX_ASSET_LOADED, asset)) return true;
     Call<void>(gta::REQUEST_NAMED_PTFX_ASSET, asset);

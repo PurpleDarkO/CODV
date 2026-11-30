@@ -28,6 +28,7 @@ add_library(CodVLegacy SHARED
   src/viewmodel_render.cpp
   src/hud_render.cpp
   src/hud_events.cpp
+  src/shield.cpp
   src/killstreak_feed.cpp
   src/killstreak_world.cpp
   src/killstreak_remote.cpp

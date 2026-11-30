@@ -98,6 +98,9 @@ pub const CV_OPT_KS_SLOT1: u32 = 16;
 pub const CV_OPT_KS_SLOT2: u32 = 17;
 pub const CV_OPT_KS_SLOT3: u32 = 18;
 pub const CV_OPT_KS_EMP_KILLS: u32 = 19;
+/// The player's own kill count for a reward: option CV_OPT_KS_KILLS_FIRST + (CV_KS_* id - 1), 1 .. 99 kills,
+/// 0 back to the table's (spaced or MW2's). Over every other count.
+pub const CV_OPT_KS_KILLS_FIRST: u32 = 60;
 /// MW2's Scavenger: each hostile kill (cv_killstreak_step's hostile_kills) gives a magazine
 /// more for every carried gun and a frag (1 on, the default; 0 off).
 pub const CV_OPT_SCAVENGER: u32 = 20;
@@ -280,7 +283,9 @@ pub struct CvOutput {
     pub hud: CvHud,
     /// The held weapon's magazine size (0: unknown; low-ammo warning).
     pub mag_size: u32,
-    pub reserved: u32,
+    /// The shots an akimbo pair's left gun fired: bit `i` for `shots[i]` (a tracer leaves from its muzzle).
+    /// Was reserved (an older host ignores it).
+    pub left_shots: u32,
 }
 
 impl Default for CvOutput {
@@ -300,7 +305,7 @@ impl Default for CvOutput {
             heal: 0.0,
             hud: CvHud::default(),
             mag_size: 0,
-            reserved: 0,
+            left_shots: 0,
         }
     }
 }
@@ -1030,6 +1035,15 @@ pub unsafe extern "C" fn cv_set_option(rt: *mut c_void, id: u32, value: f32) -> 
                 }
             }
             CV_OPT_KS_EMP_KILLS => inner.streaks.emp_kills = (value >= 1.0).then_some(value as i32),
+            id if (CV_OPT_KS_KILLS_FIRST..CV_OPT_KS_KILLS_FIRST + 10).contains(&id) => {
+                if !value.is_finite() || !(0.0..100.0).contains(&value) {
+                    return 0;
+                }
+                let kills = (value >= 1.0).then_some(value as i32);
+                if !inner.streaks.set_kills(id - CV_OPT_KS_KILLS_FIRST + 1, kills) {
+                    return 0;
+                }
+            }
             CV_OPT_SPRINT_RECHARGE => {
                 if !value.is_finite() || !(1.0..=4.0).contains(&value) {
                     return 0;
@@ -1373,6 +1387,7 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
                 input.buttons
             };
             out.kick = arms.after_step(&mut st.player, input.msec, buttons, (input.forward, input.right));
+            out.flags |= arms.shield_flags();
             let mut notes = Vec::new();
             if let (Some(vm), Some(frame)) = (inner.vm.as_mut(), arms.last.as_ref()) {
                 // An offhand throw shows the grenade's viewmodel (pin, cook, throw).
@@ -2283,6 +2298,17 @@ pub unsafe extern "C" fn cv_mw2_gun_info(rt: *const c_void, index: u32, out: *mu
         copy_str(&mut out.name, &g.name);
         copy_str(&mut out.label, &arms::label(&g.display_name, &g.name));
         1
+    })
+}
+
+/// The attachments menu gun `index` takes in the player's MW2, as the menu's attachment values: bit `k` for
+/// value `k` (1.. CV_OPT_MW2_ATTACH_*'s order); 0 for no such gun. Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_gun_attachments(rt: *const c_void, index: u32) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        let Ok(inner) = rt.inner.lock() else { return 0 };
+        inner.arms.as_ref().map_or(0, |a| a.menu_attachments(index as usize))
     })
 }
 
@@ -3296,6 +3322,41 @@ pub unsafe extern "C" fn cv_mw2_weapon_numbers(
     })
 }
 
+/// A bullet MW2's Riot Shield stopped (the host's call while it keeps the player bulletproof): MW2's hit on
+/// the shield in first person and its sound. Returns 1 when played. Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_shield_hit(rt: *mut c_void) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        if let Ok(mut inner) = rt.inner.lock()
+            && let Some(vm) = inner.vm.as_mut()
+        {
+            vm.shield_hit();
+        }
+        if let Ok(mut a) = rt.audio.lock()
+            && let Some(a) = a.as_mut()
+        {
+            a.play(codv_mw2data::SHIELD_HIT_SOUNDS[0]);
+        }
+        1
+    })
+}
+
+/// MW2 weapon `name`'s melee damage (its WeaponDef meleeDamage: the knife's on a gun, the Riot Shield's bash);
+/// 0 for no such weapon. Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_melee_damage(rt: *const c_void, name: *const c_char) -> f32 {
+    guard(0.0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0.0 };
+        if name.is_null() {
+            return 0.0;
+        }
+        let name = unsafe { CStr::from_ptr(name) }.to_string_lossy().to_ascii_lowercase();
+        let Ok(inner) = rt.inner.lock() else { return 0.0 };
+        inner.arms.as_ref().and_then(|a| a.find_row(&name)).map_or(0.0, |row| row.f("melee_damage").max(0.0))
+    })
+}
+
 /// Refills the MW2 player's guns and frags (a care package's ammo). Returns 1 when refilled.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cv_mw2_refill(rt: *mut c_void) -> u32 {
@@ -4197,6 +4258,11 @@ mod tests {
             assert_eq!(cv_set_option(rt, CV_OPT_KS_SLOT2, 0.0), 1);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_SLOT3, 4.0), 1);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_SLOT3, 11.0), 0, "no such reward");
+            // The player's own kill counts: one per reward, 0 back to the table's.
+            assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST + 9, 12.0), 1);
+            assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST + 9, 0.0), 1);
+            assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST, -1.0), 0);
+            assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST + 10, 5.0), 0, "past the last reward");
         }
         // Kills count without CV_STREAK_ALLOWED too (in a vehicle, in a killstreak's view; the host
         // drops a story mission's); calling a reward in needs it.
@@ -4716,7 +4782,8 @@ mod tests {
             cv_step(rt, &input, &mut out);
             assert!(CStr::from_bytes_until_nul(&out.hud.label).unwrap().to_string_lossy().contains("AK"));
             // Random loadouts (each switch-on): a new set every time; slot 0 a primary that is not a
-            // sniper, slot 1 a secondary, slot 2 (key 3) always a sniper, slot 3 (key 5) a launcher.
+            // sniper, slot 1 a secondary, slot 2 (key 3) a sniper (or now and then the Riot Shield), slot 3
+            // (key 5) a launcher.
             let mut pairs = std::collections::BTreeSet::new();
             for _ in 0..8 {
                 assert_eq!(cv_set_option(rt, CV_OPT_MW2_RANDOMIZE, 1.0), 1);
@@ -4725,7 +4792,10 @@ mod tests {
                 assert!(arms::MENU_GUNS[..arms::MENU_SNIPERS].iter().any(|b| l[0] == format!("{b}_mp")), "{l:?}");
                 assert!(arms::MENU_GUNS[arms::MENU_PRIMARIES..].iter().any(|b| l[1] == format!("{b}_mp")), "{l:?}");
                 assert!(
-                    arms::MENU_GUNS[arms::MENU_SNIPERS..arms::MENU_PRIMARIES].iter().any(|b| l[2] == format!("{b}_mp")),
+                    l[2] == "riotshield_mp"
+                        || arms::MENU_GUNS[arms::MENU_SNIPERS..arms::MENU_PRIMARIES]
+                            .iter()
+                            .any(|b| l[2] == format!("{b}_mp")),
                     "{l:?}"
                 );
                 assert!(arms::MENU_LAUNCHERS.iter().any(|b| l[3] == format!("{b}_mp")), "{l:?}");
@@ -4749,7 +4819,7 @@ mod tests {
             let families: [Vec<&str>; 4] = [
                 arms::MENU_GUNS[..arms::MENU_SNIPERS].to_vec(),
                 arms::MENU_GUNS[arms::MENU_PRIMARIES..].to_vec(),
-                arms::MENU_GUNS[arms::MENU_SNIPERS..arms::MENU_PRIMARIES].to_vec(),
+                [&arms::MENU_GUNS[arms::MENU_SNIPERS..arms::MENU_PRIMARIES], &["riotshield"][..]].concat(),
                 arms::MENU_LAUNCHERS.to_vec(),
             ];
             assert_eq!(groups.len(), 4, "{groups:?}");

@@ -51,6 +51,9 @@ public:
     std::vector<CvWeaponInfo> Mw2Guns() const;
     // One of them: its label as the HUD shows it (empty: no such gun).
     std::string Mw2GunLabel(std::uint32_t index) const;
+    // The attachments one of them takes (bit k for the menu's attachment value k); all of them with an older
+    // runtime that cannot tell.
+    std::uint32_t Mw2GunAttachments(std::uint32_t index) const;
     std::uint32_t Mw2Grenades(std::vector<CvGrenade>& out);
     // MW2's crosshair and scope for this frame (false: none).
     bool Mw2Hud(float fovY, bool thirdPerson, CvMw2Hud& out);
@@ -77,6 +80,10 @@ public:
     std::uint32_t LoopAlias(const char* alias, float level);
     bool AliasLevel(std::uint32_t handle, float level);
     bool WeaponNumbers(const char* name, CvWeaponNumbers& out) const;
+    // An MW2 weapon's melee damage (0: none, or an older runtime).
+    float MeleeDamage(const char* name) const;
+    // A bullet the Riot Shield stopped: MW2's hit and sound (nothing with an older runtime).
+    void ShieldHit();
     bool Refill();
     // The MW2 player's supplies (CvSupply): a pack, a found-guns run's start, a gun or a grenade found; with
     // CV_SUPPLY_GUNS the number of guns carried. 0: nothing taken, no MW2 gunner yet, or an older runtime.
@@ -133,6 +140,9 @@ private:
     CvMw2SplashFn splash_ = nullptr; // optional
     CvMw2TextFn text_ = nullptr;     // optional
     CvMw2BlockedWhyFn blockedWhy_ = nullptr; // optional
+    CvMw2GunAttachmentsFn gunAttachments_ = nullptr; // optional
+    CvMw2MeleeDamageFn meleeDamage_ = nullptr;       // optional
+    CvMw2ShieldHitFn shieldHit_ = nullptr;           // optional
     CvMw2ScorebarFn scorebar_ = nullptr;     // optional
     CvMw2BoardNoticeFn boardNotice_ = nullptr; // optional
     CvAliasLoopFn aliasLoop_ = nullptr;        // optional

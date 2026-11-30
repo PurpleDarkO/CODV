@@ -31,6 +31,30 @@ fn scheduler_blends_to_goal_and_wraps_loops() {
     assert_eq!(s.weight(0), 0.0);
 }
 
+#[test]
+fn an_animation_the_hands_lack_keeps_them_on_the_idle() {
+    let clip = |name: &str| {
+        Arc::new(AnimClip {
+            name: name.into(),
+            framerate: 30.0,
+            numframes: 10,
+            looping: true,
+            tracks: Vec::new(),
+            notifies: Vec::new(),
+            delta_translation: xmodel_runtime::Translation::Default,
+        })
+    };
+    // Idle only (as an akimbo pair's hands lack the ADS fire, the stun, the alternate raise...).
+    let mut clips = vec![None; SLOTS];
+    clips[slot::IDLE] = Some(clip("idle"));
+    let mut c = Controller::new(clips, Timers::default());
+    c.advance(1.0);
+    c.dispatch(slot::ALT_RAISE);
+    c.advance(1.0);
+    let weighted: Vec<usize> = c.tree.active().map(|(s, ..)| s).collect();
+    assert_eq!(weighted, vec![slot::IDLE], "still on the idle, never the bind pose");
+}
+
 /// The player's own import (CODV_MW2_OUT = the folder holding weapons.json and
 /// viewmodels/); skipped otherwise. Builds the M4's rig, raises it, fires and
 /// reloads, and checks the arms and gun sit in front of the eye.
@@ -443,4 +467,85 @@ fn brass_copies_sit_on_bones_of_their_own() {
     let skin = rig.skin();
     assert_eq!(skin.len(), first + 4);
     assert!(skin[first..].iter().all(|m| m.iter().all(|v| *v == 0.0)));
+}
+
+/// The player's import (CODV_MW2_OUT): an akimbo pair is two view models in one mesh, the left hand's bones
+/// after the right's, each gun in its own hand (the Glock's animations and the Desert Eagle's, which park
+/// tag_weapon_left far off).
+#[test]
+fn an_akimbo_pair_is_two_view_models_in_one_mesh() {
+    let Ok(dir) = std::env::var("CODV_MW2_OUT") else { return };
+    let dir = std::path::Path::new(&dir);
+    let table = codv_mw2data::table::from_json(&std::fs::read_to_string(dir.join("weapons.json")).unwrap()).unwrap();
+    for name in ["glock_akimbo_mp", "deserteagle_akimbo_mp"] {
+        akimbo_pair(dir, &table, name);
+    }
+}
+
+fn akimbo_pair(dir: &std::path::Path, table: &codv_mw2data::table::Table, name: &str) {
+    let row = table.find(name).unwrap();
+    if row.s("xanim_left.1").is_empty() {
+        return; // an import from before CODV read the akimbo animations
+    }
+    let read = |sub: &str, n: &str, ext: &str| {
+        std::fs::read(
+            dir.join("viewmodels").join(sub).join(format!("{}.{ext}", vm::file_stem(&n.to_ascii_lowercase()))),
+        )
+        .unwrap()
+    };
+    let model = |n: &str| vm::read_model(&read("models", n, "cvm")).unwrap();
+    let clips = |prefix: &str| -> Vec<Option<Arc<AnimClip>>> {
+        (0..SLOTS)
+            .map(|s| match row.s(&format!("{prefix}.{s}")) {
+                "" => None,
+                n => Some(Arc::new(clip(&vm::read_anim(&read("anims", n, "cva")).unwrap()).unwrap())),
+            })
+            .collect()
+    };
+    let (arsenal, _) = Arsenal::from_table(table);
+    let (hands, gun) = (model(row.s("hand_model")), model(row.s("gun_model")));
+    let one = Rig::build(
+        arsenal.id(name).unwrap(),
+        &hands,
+        &gun,
+        &[],
+        clips("xanim"),
+        Timers::from_row(row),
+        PlacementFacts::from_row(row),
+    )
+    .unwrap();
+    let pair = Rig::build_akimbo(
+        arsenal.id(name).unwrap(),
+        &hands,
+        &gun,
+        &[],
+        clips("xanim_right"),
+        clips("xanim_left"),
+        Timers::from_row(row),
+        PlacementFacts::from_row(row),
+    )
+    .unwrap();
+    assert!(pair.is_akimbo() && !one.is_akimbo());
+    let bones = pair.bone_count();
+    assert_eq!(pair.mesh().vertices.len(), 2 * one.mesh().vertices.len());
+    assert_eq!(pair.mesh().draws.len(), 2 * one.mesh().draws.len());
+    let left = &pair.mesh().vertices[one.mesh().vertices.len()..];
+    assert!(left.iter().all(|v| usize::from(v.bones[0]) >= bones && usize::from(v.bones[0]) < 2 * bones));
+    let skin = pair.skin();
+    assert_eq!(skin.len(), 2 * bones);
+    // Each hand holds its own gun: the two guns' first bones sit apart.
+    let gun_root = hands.bone_names.len();
+    let (r, l) = (skin[gun_root], skin[bones + gun_root]);
+    assert!((r[3] - l[3]).abs() + (r[7] - l[7]).abs() + (r[11] - l[11]).abs() > 1.0, "{name}: {r:?} {l:?}");
+    // Idling a while: in view (D3D: x right, z forward), the left gun to the left of the right one, both in
+    // front of the eye.
+    let mut pair = pair;
+    let player = crate::player::Mw2Player::new([0.0; 3], 0.0);
+    let frame = crate::arms::GunFrame { weapon: arsenal.id(name).unwrap(), ..Default::default() };
+    for _ in 0..40 {
+        pair.tick(&player, &frame, 0.05);
+    }
+    let at = |rig: &Rig| rig.skin_with_tags(&[gun_root]).1[0].w_axis;
+    let (r, l) = (at(&pair), at(pair.left().unwrap()));
+    assert!(l.x < -1.0 && r.x > 1.0 && l.z > 5.0 && r.z > 5.0 && l.z < 40.0, "{name}: right {r:?} left {l:?}");
 }

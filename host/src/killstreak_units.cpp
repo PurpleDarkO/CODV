@@ -20,9 +20,13 @@ using gta::Call;
 using ksworld::V3;
 
 namespace {
-const Hash kHeliModel = util::Joaat("buzzard");
+// The Attack Helicopter: GTA's Hunter (its attack helicopter), the Buzzard on a game without it or when it does
+// not spawn.
+const Hash kHunter = util::Joaat("hunter"), kBuzzard = util::Joaat("buzzard");
 const Hash kPilotModel = util::Joaat("s_m_y_pilot_01");
-const Hash kJetModel = util::Joaat("lazer");
+// The Precision Airstrike's jets: GTA's B-11 Strikeforce (an A-10 with a bomb bay), the Lazer on a game without
+// it or when it does not spawn.
+const Hash kStrikeforce = util::Joaat("strikeforce"), kLazer = util::Joaat("lazer");
 const Hash kCrateModels[] = {util::Joaat("prop_mil_crate_01"), util::Joaat("prop_box_wood02a")};
 const Hash kSentryBase = util::Joaat("prop_box_ammo03a");
 const Hash kMinigun = util::Joaat("WEAPON_MINIGUN");
@@ -85,9 +89,12 @@ void Units::CallHelicopter(Ped player, util::LogFn log) {
     heli_.on = true;
     heli_.until = ksworld::Now() + ksrules::kHeliMs;
     heli_.rounds = ksrules::kHeliClip;
-    ksworld::Model(kHeliModel), ksworld::Model(kPilotModel);
+    heli_.model = ksworld::FirstModel({kHunter, kBuzzard});
+    if (!heli_.model) heli_.model = kBuzzard;
+    ksworld::Model(heli_.model), ksworld::Model(kPilotModel);
     (void)player;
-    util::Logf(log_, "CODV: attack helicopter inbound for %u s", ksrules::kHeliMs / 1000);
+    util::Logf(log_, "CODV: attack helicopter inbound for %u s (%s)", ksrules::kHeliMs / 1000,
+               heli_.model == kHunter ? "Hunter" : "Buzzard");
 }
 
 void Units::EndHeli() {
@@ -102,14 +109,21 @@ void Units::TickHeli(Ped player) {
     const std::uint32_t now = ksworld::Now();
     const V3 p = Coords(player);
     if (!heli_.vehicle) {
-        if (!ksworld::Model(kHeliModel) || !ksworld::Model(kPilotModel)) {
+        if (!ksworld::Model(heli_.model) || !ksworld::Model(kPilotModel)) {
             if (now > heli_.until) EndHeli();
             return;
         }
         const float heading = Call<float>(gta::GET_ENTITY_HEADING, player);
         const V3 back = ksworld::Direction(0.0f, heading);
-        heli_.vehicle = Call<Vehicle>(gta::CREATE_VEHICLE, kHeliModel, p.x - back.x * 150.0f, p.y - back.y * 150.0f,
+        heli_.vehicle = Call<Vehicle>(gta::CREATE_VEHICLE, heli_.model, p.x - back.x * 150.0f, p.y - back.y * 150.0f,
                                       p.z + kHeliHeight + 30.0f, heading, FALSE, FALSE, FALSE);
+        if (!heli_.vehicle && heli_.model != kBuzzard) {
+            // It did not spawn: the Buzzard comes instead, next frame.
+            util::Logf(log_, "CODV: the Hunter did not spawn; the attack helicopter is the Buzzard");
+            heli_.model = kBuzzard;
+            ksworld::Model(heli_.model);
+            return;
+        }
         if (!heli_.vehicle) {
             EndHeli();
             return;
@@ -126,7 +140,7 @@ void Units::TickHeli(Ped player) {
         }
         heli_.blip = Call<int>(gta::ADD_BLIP_FOR_ENTITY, heli_.vehicle);
         if (heli_.blip) Call<void>(gta::SET_BLIP_COLOUR, heli_.blip, kBlipBlue);
-        Call<void>(gta::SET_MODEL_AS_NO_LONGER_NEEDED, kHeliModel);
+        Call<void>(gta::SET_MODEL_AS_NO_LONGER_NEEDED, heli_.model);
         Call<void>(gta::SET_MODEL_AS_NO_LONGER_NEEDED, kPilotModel);
     }
     if (!Call<BOOL>(gta::DOES_ENTITY_EXIST, heli_.vehicle) || Call<BOOL>(gta::IS_ENTITY_DEAD, heli_.vehicle, FALSE)) {
@@ -356,7 +370,9 @@ void Units::Airstrike(RuntimeBridge&, V3 at, float heading, util::LogFn log) {
     strikeHeading_ = heading;
     strikePending_ = true;
     secondJetAt_ = ksworld::Now() + Between(1500, 2500);
-    ksworld::Model(kJetModel);
+    if (!jetModel_) jetModel_ = ksworld::FirstModel({kStrikeforce, kLazer});
+    if (!jetModel_) jetModel_ = kLazer;
+    ksworld::Model(jetModel_);
     // The first jet now, the second 1.5..2.5 s later (_airstrike.gsc doPlaneStrike x2).
     const V3 fwd = ksworld::Direction(0.0f, heading);
     Jet j;
@@ -366,7 +382,7 @@ void Units::Airstrike(RuntimeBridge&, V3 at, float heading, util::LogFn log) {
     j.flyMs = static_cast<std::uint32_t>(2.0f * kJetHalfPath / kJetSpeed * 1000.0f);
     j.bombAt = j.start + j.flyMs / 2 - 400;
     jets_.push_back(j);
-    util::Logf(log_, "CODV: precision airstrike at %.0f %.0f", at.x, at.y);
+    util::Logf(log_, "CODV: precision airstrike at %.0f %.0f (%s)", at.x, at.y, jetModel_ == kStrikeforce ? "B-11" : "Lazer");
 }
 
 void Units::TickJets(RuntimeBridge& runtime) {
@@ -389,8 +405,14 @@ void Units::TickJets(RuntimeBridge& runtime) {
         Jet& j = jets_[i];
         const float f = std::min(1.0f, static_cast<float>(now - j.start) / static_cast<float>(j.flyMs));
         const V3 at = ksworld::Add(j.from, ksworld::Scale(ksworld::Add(j.to, ksworld::Scale(j.from, -1.0f)), f));
-        if (!j.vehicle && f < 0.8f && ksworld::Model(kJetModel)) {
-            j.vehicle = Call<Vehicle>(gta::CREATE_VEHICLE, kJetModel, at.x, at.y, at.z, strikeHeading_, FALSE, FALSE, FALSE);
+        if (!j.vehicle && f < 0.8f && ksworld::Model(jetModel_)) {
+            j.vehicle = Call<Vehicle>(gta::CREATE_VEHICLE, jetModel_, at.x, at.y, at.z, strikeHeading_, FALSE, FALSE, FALSE);
+            if (!j.vehicle && jetModel_ != kLazer) {
+                // It did not spawn: the Lazer from now on (the bombs fall either way).
+                util::Logf(log_, "CODV: the B-11 did not spawn; the airstrike flies the Lazer");
+                jetModel_ = kLazer;
+                ksworld::Model(jetModel_);
+            }
             if (j.vehicle) {
                 Call<void>(gta::SET_ENTITY_AS_MISSION_ENTITY, j.vehicle, TRUE, TRUE);
                 Call<void>(gta::FREEZE_ENTITY_POSITION, j.vehicle, TRUE);

@@ -132,6 +132,12 @@ PadLookSpeed=1.0
 InvertLook=0
 ; Fov: MW2's cg_fov (65 is MW2's default; widened for wide screens).
 Fov=65
+; GunHeight: the gun higher (+) or lower (-) on screen, in inches, -4 to 4 (MW2's cg_gun_z; 0 = MW2's). It goes
+; back in place as you aim down the sights.
+GunHeight=0
+; GunDistance: the gun further away (+) or closer (-), in inches, -4 to 6 (MW2's cg_gun_x; 0 = MW2's). It goes
+; back in place as you aim down the sights.
+GunDistance=0
 ; ShowBody: draw your own GTA ped and gun under MW2 movement (the MW2 view model replaces them).
 ShowBody=0
 ; Viewmodel: MW2's first-person arms and gun, imported from your MW2 by INSTALL.bat (0: off).
@@ -155,14 +161,15 @@ Mw2Hud=1
 ; to the Tactical Nuke. 0: only the three picks below (MW2's rule).
 ; SpacedKillstreaks=1 (CODV's default): one reward per kill count, the gaps widening:
 ;   UAV 3, Care Package 6, Predator Missile 9, Sentry Gun 12, Precision Airstrike 15, Attack Helicopter 18,
-;   AC-130 22, Chopper Gunner 26, EMP 30, Tactical Nuke 35. 0: MW2's counts (below; EmpKills applies).
+;   AC-130 22, Chopper Gunner 26, EMP 30, Tactical Nuke 35. 0: MW2's counts (below).
 ; Killstreak1..3, the three picks (MW2's kill counts):
 ;   0 off, 1 UAV (3), 2 EMP (15), 3 Care Package (4), 4 Predator Missile (5), 5 Sentry Gun (5),
 ;   6 Precision Airstrike (6), 7 Attack Helicopter (7), 8 AC-130 (11), 9 Chopper Gunner (11),
 ;   10 Tactical Nuke (25).
 ; The Predator, AC-130 and Chopper Gunner take your view (look steers / aims, the trigger fires,
 ; Tab changes the AC-130's gun, E toggles thermal); the airstrike shows the ground from above
-; (look moves the target, the trigger confirms, E cancels). EmpKills: the EMP's kill count.
+; (look moves the target, the trigger confirms, E cancels).
+; KillsUav .. KillsNuke: your own kill count for each one, 1 to 50 (0: the counts above, spaced or MW2's).
 ; Scavenger: MW2's perk on every hostile kill: a magazine more for each gun and a frag (0: off).
 Scavenger=1
 ; FallDamage: 0 none, 1 light (falls from 6 m hurt, 20 m kills), 2 MW2's (3.3 m hurts, 7.6 m kills).
@@ -193,6 +200,9 @@ ShellEject=1
 ; FlashlightKey: the key that turns CODV's flashlight on and off while MW2 drives you (a Windows virtual-key code;
 ; 0x48 = H, default; 0 = none). The flashlight is CODV's own: MW2's guns have none.
 FlashlightKey=0x48
+; FlashlightChord: the controller buttons that turn it on and off (XInput bits; 0x8020 = Back + Y, default;
+; 0 = keyboard only).
+FlashlightChord=0x8020
 ; FlashlightBrightness: how bright the flashlight is, 1 to 12 (default 4).
 FlashlightBrightness=4
 ; GunOverRadar: the hands and gun over GTA's minimap. 0 = drawn over it, 1 = a faint ghost under it (default),
@@ -234,7 +244,16 @@ SpacedKillstreaks=1
 Killstreak1=1
 Killstreak2=4
 Killstreak3=7
-EmpKills=15
+KillsUav=0
+KillsCarePackage=0
+KillsPredator=0
+KillsSentry=0
+KillsAirstrike=0
+KillsHelicopter=0
+KillsAc130=0
+KillsChopperGunner=0
+KillsEmp=0
+KillsNuke=0
 KeepKillstreaksOnDeath=0
 KillstreaksInMissions=0
 NukeInMissions=0

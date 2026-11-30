@@ -27,6 +27,10 @@ pub const CV_MOVE_SLIDING: u32 = 1 << 6;
 /// into a run on (or round a corner).
 pub const CV_MOVE_FREED: u32 = 1 << 7;
 pub const CV_MOVE_SNAGGED: u32 = 1 << 8;
+/// MW2's Riot Shield in hand, up in front (it stops what comes from the front; the host keeps that damage
+/// off), or carried on the back with another weapon in hand (it stops what comes from behind).
+pub const CV_MOVE_SHIELD_FRONT: u32 = 1 << 9;
+pub const CV_MOVE_SHIELD_BACK: u32 = 1 << 10;
 
 /// Distance from the frame's origin (metres) at which it re-centres.
 const REBASE: f64 = 256.0;

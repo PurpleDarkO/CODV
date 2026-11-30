@@ -33,6 +33,7 @@ fn main() -> ExitCode {
                 v.bytes as f64 / 1e6,
                 v.skipped_models
             );
+            println!("MW2 akimbo: {} guns with both hands' animations", v.akimbo);
             println!("MW2 shell ejects: {} guns, brass models: {}", v.ejects, v.brass_models.join(", "));
             for m in v.missing_models.iter().take(10) {
                 println!("  no first-person model {m}");

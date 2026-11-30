@@ -76,6 +76,9 @@ pub struct Streaks {
     pub spaced: bool,
     /// CODV's EMP kill count (testing), None: the table's.
     pub emp_kills: Option<i32>,
+    /// The player's own kill count per reward id (CV_OPT_KS_KILLS_FIRST..), None: the table's. Over every
+    /// other count (spaced or MW2's).
+    custom: [Option<i32>; 11],
     pub streak: i32,
     held: Vec<u32>,
 }
@@ -98,13 +101,27 @@ impl Streaks {
             all: false,
             spaced: false,
             emp_kills: None,
+            custom: [None; 11],
             streak: 0,
             held: Vec::new(),
         }
     }
 
-    /// The kills reward `id` needs (CODV's EMP override applied).
+    /// The player's own kill count for reward `id` (None: back to the table's). False for no such reward.
+    pub fn set_kills(&mut self, id: u32, kills: Option<i32>) -> bool {
+        if name_of(id).is_none() {
+            return false;
+        }
+        self.custom[id as usize] = kills.map(|k| k.max(1));
+        true
+    }
+
+    /// The kills reward `id` needs (the player's own count, else CODV's spaced or MW2's, with CODV's EMP
+    /// override on MW2's).
     pub fn kills_for(&self, id: u32) -> Option<i32> {
+        if let Some(k) = self.custom.get(id as usize).copied().flatten() {
+            return Some(k);
+        }
         if self.spaced {
             return SPACED_KILLS.iter().find(|(i, _)| *i == id).map(|(_, k)| *k);
         }
@@ -314,6 +331,28 @@ mod tests {
         s.all = false;
         s.reset_streak();
         assert_eq!(s.next_kills(), Some(3));
+    }
+
+    #[test]
+    fn a_kill_count_of_the_players_own_wins_over_the_tables() {
+        let mut s = Streaks::new(&[]);
+        s.all = true;
+        s.spaced = true;
+        assert!(s.set_kills(NUKE, Some(12)) && s.set_kills(UAV, Some(2)));
+        assert!(!s.set_kills(99, Some(5)), "no such reward");
+        assert_eq!(s.kills_for(NUKE), Some(12));
+        assert_eq!(s.kills_for(UAV), Some(2));
+        assert_eq!(s.kills_for(CARE_PACKAGE), Some(6), "the others keep the spaced counts");
+        // Two on one count both come; the nuke now shares the Sentry Gun's 12.
+        let earned: Vec<Vec<u32>> = (1..=12).map(|_| s.kill()).collect();
+        assert_eq!(earned[1], vec![UAV]);
+        assert!(earned[11].contains(&NUKE) && earned[11].contains(&SENTRY), "{:?}", earned[11]);
+        // Back to the table's.
+        assert!(s.set_kills(NUKE, None));
+        assert_eq!(s.kills_for(NUKE), Some(35));
+        s.spaced = false;
+        assert_eq!(s.kills_for(NUKE), Some(25));
+        assert_eq!(s.kills_for(UAV), Some(2), "over MW2's counts too");
     }
 
     #[test]

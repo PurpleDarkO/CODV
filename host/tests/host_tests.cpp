@@ -26,6 +26,7 @@
 #include "door_rules.h"
 #include "minimap_rules.h"
 #include "radar_box.h"
+#include "shield_rules.h"
 #include "mw2_input.h"
 #include "pad.h"
 
@@ -311,6 +312,17 @@ static void MenuModel() {
     CHECK(primary == 2);
     m.Move(1);
     CHECK(m.Change(1) && m.items[2].Text() == "Recoil: 1.25x");
+    // A label that follows another setting (the attachment rows name the gun they dress).
+    m.items[2].title = [&] { return std::string("Recoil (") + (primary == 2 ? "Sniper" : "other") + ")"; };
+    CHECK(m.items[2].Shown() == "Recoil (Sniper)" && m.items[2].Text() == "Recoil (Sniper): 1.25x" &&
+          m.items[2].label == "Recoil");
+    // A choice offering some of its values (an attachment row offers what its gun takes): the others are
+    // skipped either way, and one held that is not offered says so.
+    m.items[1].allowed = [](int v) { return v != 1; };
+    m.items[1].value = 0;
+    CHECK(m.items[1].Step(1) && m.items[1].value == 2.0f && m.items[1].Step(-1) && m.items[1].value == 0.0f);
+    m.items[1].value = 1;
+    CHECK(m.items[1].Value() == "SMG (not offered)");
 
     // Sections: the first page lists the items before any section and the sections; a section
     // opens on +1 and shows its own items; Back returns to it on the first page, then closes.
@@ -811,6 +823,26 @@ static void TacticalRules() {
     CHECK(Whiteness(1.0f, kFlashHoldMaxMs + kFadeMs + 1) == 0.0f && Whiteness(0.0f, 10) == 0.0f);
 }
 
+static void ShieldRules() {
+    const float at[2] = {0.0f, 0.0f};
+    const float north[2] = {0.0f, 10.0f}, south[2] = {0.0f, -10.0f}, west[2] = {-10.0f, 0.0f};
+    const float northEast[2] = {7.0f, 7.0f}; // 45 degrees off north
+    // Facing north (heading 0): up in front it takes the shots from the north, not the south or the side.
+    CHECK(shield::Stops(shield::kFront, 0.0f, at, north) && !shield::Stops(shield::kFront, 0.0f, at, south));
+    CHECK(!shield::Stops(shield::kFront, 0.0f, at, west) && shield::Stops(shield::kFront, 0.0f, at, northEast));
+    // On the back: the other way round.
+    CHECK(shield::Stops(shield::kBack, 0.0f, at, south) && !shield::Stops(shield::kBack, 0.0f, at, north));
+    // GTA's heading turns counter-clockwise: 90 faces west.
+    CHECK(shield::Stops(shield::kFront, 90.0f, at, west) && !shield::Stops(shield::kFront, 90.0f, at, north));
+    // No shield, or a hit from right on top: nothing stopped.
+    CHECK(!shield::Stops(shield::kNone, 0.0f, at, north) && !shield::Stops(shield::kFront, 0.0f, at, at));
+    // Bulletproof only while every threat is on the covered side: one behind takes it away.
+    const float ahead[2][2] = {{0.0f, 10.0f}, {5.0f, 8.0f}};
+    const float mixed[2][2] = {{0.0f, 10.0f}, {0.0f, -10.0f}};
+    CHECK(shield::CoversAll(shield::kFront, 0.0f, at, ahead, 2) && !shield::CoversAll(shield::kFront, 0.0f, at, mixed, 2));
+    CHECK(shield::CoversAll(shield::kFront, 0.0f, at, ahead, 0) && !shield::CoversAll(shield::kNone, 0.0f, at, ahead, 0));
+}
+
 static void RadarBox() {
     // 16:9, the default safe zone: the radar's box in the bottom left, about a seventh wide, a fifth high.
     float b[4];
@@ -822,6 +854,7 @@ static void RadarBox() {
 }
 
 int main() {
+    ShieldRules();
     RadarBox();
     TacticalRules();
     TracerRules();

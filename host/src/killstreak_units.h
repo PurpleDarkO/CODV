@@ -63,6 +63,7 @@ private:
     struct Heli {
         bool on = false, leaving = false;
         Vehicle vehicle = 0;
+        Hash model = 0; // the Hunter, or the Buzzard
         Ped pilot = 0;
         int blip = 0;
         std::uint32_t until = 0, nextTarget = 0, nextShot = 0, reloadUntil = 0;
@@ -133,6 +134,7 @@ private:
     std::vector<Jet> jets_;
     ksworld::V3 strikeAt_;
     float strikeHeading_ = 0.0f;
+    Hash jetModel_ = 0; // the airstrike's jet (the B-11, or the Lazer)
     std::uint32_t secondJetAt_ = 0;
     bool strikePending_ = false;
     NukeState nuke_;

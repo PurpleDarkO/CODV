@@ -54,7 +54,18 @@ pub fn import(mw2: &std::path::Path) -> Result<table::Table, String> {
 /// The guns CODV can hold (the runtime's arsenal rule: bullet weapons with
 /// a magazine and a fire time, in the primary inventory, and the launchers).
 pub fn is_holdable_gun(row: &table::Row) -> bool {
-    (row.i("weap_type") == 0 && holdable(row)) || is_launcher(row)
+    (row.i("weap_type") == 0 && holdable(row)) || is_launcher(row) || is_riot_shield(row)
+}
+
+/// MW2's first-person effect of a bullet on the Riot Shield.
+pub const SHIELD_HIT_FX: &str = "impacts/riotshield_viewmodel_hit";
+/// MW2's sounds of a bullet on the Riot Shield (a small round's, and the ricochet MW2 layers on it).
+pub const SHIELD_HIT_SOUNDS: [&str; 2] = ["bullet_small_riotshield", "riotshield_ricochet"];
+
+/// MW2's Riot Shield (weapon type 3, the shield, in the main inventory): held as a primary, the trigger
+/// bashes with it.
+pub fn is_riot_shield(row: &table::Row) -> bool {
+    row.i("weap_type") == 3 && row.i("inventory_type") == 0
 }
 
 /// The underbarrel weapons the holdable guns carry (MW2's alternates: gl_m4_mp, m4_shotgun_attach_mp ...):
@@ -99,6 +110,8 @@ pub const TACTICALS: [&str; 3] = ["flash_grenade_mp", "concussion_grenade_mp", "
 pub struct ViewmodelSummary {
     pub models: usize,
     pub anims: usize,
+    /// Akimbo guns given both hands' animations (`xanim_right.<slot>`, `xanim_left.<slot>`).
+    pub akimbo: usize,
     pub images: usize,
     /// View muzzle flash and shell eject effects written (`viewmodels/fx/*.cfx`).
     pub effects: usize,
@@ -147,6 +160,8 @@ pub fn import_viewmodels(
         }
         found.anims.extend(f.anims.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)));
         found.weapon_anims.extend(f.weapon_anims);
+        found.weapon_anims_right.extend(f.weapon_anims_right);
+        found.weapon_anims_left.extend(f.weapon_anims_left);
         found.weapon_models.extend(f.weapon_models);
         found.skipped.extend(f.skipped);
         found.raw.extend(f.raw);
@@ -182,7 +197,10 @@ pub fn import_viewmodels(
                 && k != "rocket_model"
                 && k != "view_flash_fx"
                 && k != "view_eject_fx"
+                && k != "view_hit_fx"
                 && !k.starts_with("xanim.")
+                && !k.starts_with("xanim_right.")
+                && !k.starts_with("xanim_left.")
         });
         // MW2's view muzzle flash (WeaponDef viewFlashEffect), with the effects its runners spawn.
         if let Some(fx) = found.weapon_flash.get(&row.name)
@@ -190,6 +208,26 @@ pub fn import_viewmodels(
         {
             row.strings.push(("view_flash_fx".into(), fx.clone()));
             let mut more = vec![fx.clone()];
+            while let Some(name) = more.pop() {
+                let Some(e) = found.effects.get(&name) else { continue };
+                if !want_effects.insert(name) {
+                    continue;
+                }
+                for x in &e.elems {
+                    more.extend(x.runs.iter().cloned());
+                    for m in &x.materials {
+                        if !m.color_map.is_empty() && !m.color_map.starts_with('$') {
+                            want_images.insert(m.color_map.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        // MW2's Riot Shield: the effect of a bullet on it in first person (impacts/riotshield_viewmodel_hit,
+        // MW2's surface effect for the shield), with its runners' effects.
+        if is_riot_shield(row) && found.effects.contains_key(SHIELD_HIT_FX) {
+            row.strings.push(("view_hit_fx".into(), SHIELD_HIT_FX.to_owned()));
+            let mut more = vec![SHIELD_HIT_FX.to_owned()];
             while let Some(name) = more.pop() {
                 let Some(e) = found.effects.get(&name) else { continue };
                 if !want_effects.insert(name) {
@@ -274,6 +312,29 @@ pub fn import_viewmodels(
                     row.strings.push((format!("xanim.{slot}"), key.clone()));
                     want_anims.insert(key);
                 }
+            }
+        }
+        // An akimbo pair (MW2's szXAnimsRightHanded and szXAnimsLeftHanded): each gun's own animations, by
+        // the same slots. Kept only when both hands have their idle and fire.
+        if row.name.contains("akimbo")
+            && let (Some(right), Some(left)) =
+                (found.weapon_anims_right.get(&row.name), found.weapon_anims_left.get(&row.name))
+        {
+            let have = |anims: &Vec<String>, slot: usize| {
+                anims.get(slot).is_some_and(|a| !a.is_empty() && found.anims.contains_key(&a.to_ascii_lowercase()))
+            };
+            // Slots 1 (idle) and 3 (fire): WeaponAnimNumber's WEAP_ANIM_IDLE and WEAP_ANIM_FIRE.
+            if [1, 3].iter().all(|&slot| have(right, slot) && have(left, slot)) {
+                for (hand, anims) in [("right", right), ("left", left)] {
+                    for (slot, a) in anims.iter().enumerate() {
+                        let key = a.to_ascii_lowercase();
+                        if !a.is_empty() && found.anims.contains_key(&key) {
+                            row.strings.push((format!("xanim_{hand}.{slot}"), key.clone()));
+                            want_anims.insert(key);
+                        }
+                    }
+                }
+                summary.akimbo += 1;
             }
         }
     }
@@ -991,6 +1052,7 @@ pub fn import_sounds(
     want.extend(streak_sounds.iter().cloned());
     want.extend(KILLSTREAK_SOUNDS.iter().map(|s| (*s).to_owned()));
     want.extend(movement_sounds());
+    want.extend(SHIELD_HIT_SOUNDS.iter().map(|s| (*s).to_owned()));
     let underbarrel = underbarrel_names(table);
     for row in table.weapons.iter().filter(|r| is_holdable_gun(r) || underbarrel.contains(&r.name)) {
         for f in PLAYER_SOUND_FIELDS {

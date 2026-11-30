@@ -18,12 +18,12 @@ namespace gunplay {
 
 namespace {
 constexpr Hash kGrenadeLauncherGun = util::Joaat("weapon_grenadelauncher");
-constexpr int kHeadBone = 31086, kRightHandBone = 57005;
+constexpr int kHeadBone = 31086, kRightHandBone = 57005, kLeftHandBone = 18905;
 
 // Where a tracer leaves from: in first person (the camera at the head) the gun's muzzle, low and to the right
 // of the view from the hip, just under the centre aiming down the sights (`ads`, tracer_rules.h); in third
-// person, just past the right hand.
-aim::Vec TracerFrom(Ped player, const aim::Vec& cam, const aim::Vec& dir, float ads) {
+// person, just past the right hand. An akimbo pair's left gun (`left`): to the left, the left hand.
+aim::Vec TracerFrom(Ped player, const aim::Vec& cam, const aim::Vec& dir, float ads, bool left) {
     const Vector3 head = gta::Call<Vector3>(gta::GET_PED_BONE_COORDS, player, kHeadBone, 0.0f, 0.0f, 0.0f);
     const float hx = head.x - cam.x, hy = head.y - cam.y, hz = head.z - cam.z;
     if (hx * hx + hy * hy + hz * hz < 0.9f * 0.9f) {
@@ -31,10 +31,12 @@ aim::Vec TracerFrom(Ped player, const aim::Vec& cam, const aim::Vec& dir, float 
         const float rx = dir.y / flat, ry = -dir.x / flat; // to the right of the view
         float forward = 0.0f, right = 0.0f, down = 0.0f;
         tracers::Muzzle(ads, forward, right, down);
+        if (left) right = -right;
         const aim::Vec ahead = aim::Along(cam, dir, forward);
         return {ahead.x + rx * right, ahead.y + ry * right, ahead.z - down};
     }
-    const Vector3 hand = gta::Call<Vector3>(gta::GET_PED_BONE_COORDS, player, kRightHandBone, 0.0f, 0.0f, 0.0f);
+    const Vector3 hand =
+        gta::Call<Vector3>(gta::GET_PED_BONE_COORDS, player, left ? kLeftHandBone : kRightHandBone, 0.0f, 0.0f, 0.0f);
     return aim::Along({hand.x, hand.y, hand.z}, dir, 0.4f);
 }
 } // namespace
@@ -327,7 +329,8 @@ void Driver::Fire(Ped player, const CvOutput& out, const Settings& s, DWORD now)
             Call<void>(gta::SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY, from.x, from.y, from.z, to.x, to.y, to.z, dmg,
                        TRUE, out.shots[i].gta_hash, player, s.gtaGunSound ? TRUE : FALSE, FALSE, -1.0f, ignore, 0);
             if (gun != kRocket && gun != kHoming && gun != kGrenadeLauncherGun) { // MW2's tracer, now and then
-                const aim::Vec t0 = TracerFrom(player, cam, p.dir, out.hud.ads);
+                const bool leftGun = i < 32 && (out.left_shots >> i & 1u) != 0;
+                const aim::Vec t0 = TracerFrom(player, cam, p.dir, out.hud.ads, leftGun);
                 const float a[3] = {t0.x, t0.y, t0.z}, b[3] = {p.target.x, p.target.y, p.target.z};
                 tracers::Shot(a, b, false);
             }
@@ -776,7 +779,7 @@ void Driver::ScanDeaths(Ped player, DWORD now, const Settings& s) {
     deadSeen_.swap(dead);
 }
 
-void Driver::Melee(Ped player, DWORD now, const Camera& camera) {
+void Driver::Melee(Ped player, DWORD now, const Camera& camera, float damage) {
     if (data_.meleeClip.Valid() && Call<BOOL>(gta::HAS_ANIM_DICT_LOADED, data_.meleeClip.a.c_str()))
         Call<void>(gta::TASK_PLAY_ANIM, player, data_.meleeClip.a.c_str(), data_.meleeClip.b.c_str(), 8.0f, -8.0f, -1,
                    kAnimUpperBody, 0.0f, FALSE, FALSE, FALSE);
@@ -797,7 +800,9 @@ void Driver::Melee(Ped player, DWORD now, const Camera& camera) {
         const Vector3 v = Call<Vector3>(gta::GET_ENTITY_VELOCITY, player);
         Call<void>(gta::SET_ENTITY_VELOCITY, player, dir.x * 6.0f, dir.y * 6.0f, v.z);
     }
-    const int dmg = static_cast<int>(rulesLoaded_ ? rules_.melee_damage : 150.0f);
+    // The held weapon's own melee (the Riot Shield's bash), else CODV's (the knife's).
+    const int dmg = damage > 0.0f ? static_cast<int>(std::lround(damage))
+                                  : static_cast<int>(rulesLoaded_ ? rules_.melee_damage : 150.0f);
     if (!Call<BOOL>(gta::IS_PED_DEAD_OR_DYING, t.entity, TRUE)) NoteHit(player, t.entity, now);
     Call<void>(gta::APPLY_DAMAGE_TO_PED, t.entity, dmg, FALSE, 0, kKnife);
 }
@@ -872,7 +877,7 @@ void Driver::Apply(Ped player, const CvInput& in, const CvOutput& out, const Set
             Call<void>(gta::GIVE_WEAPON_TO_PED, player, standIn, kStandInAmmo, FALSE, FALSE);
         Call<void>(gta::SET_CURRENT_PED_WEAPON, player, standIn, TRUE);
     }
-    if (out.flags & CV_OUT_MELEE) Melee(player, now, s.camera);
+    if (out.flags & CV_OUT_MELEE) Melee(player, now, s.camera, s.meleeDamage);
     if ((out.flags & CV_OUT_JUMP) && !mw2) {
         const Vector3 v = Call<Vector3>(gta::GET_ENTITY_VELOCITY, player);
         Call<void>(gta::SET_ENTITY_VELOCITY, player, v.x, v.y, out.jump_speed);

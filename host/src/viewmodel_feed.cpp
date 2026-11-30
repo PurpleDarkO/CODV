@@ -343,6 +343,15 @@ float Update(RuntimeBridge& runtime, const Input& in) {
     // MW2's brass: the bones from brass_bone to the end; collapsed (nothing drawn) when it is off.
     if (!in.shellEject && f.brass_bone > 0 && f.brass_bone * 12 < g_bones.size())
         std::fill(g_bones.begin() + f.brass_bone * 12, g_bones.end(), 0.0f);
+    // GunHeight and GunDistance, as MW2's cg_gun_z and cg_gun_x: the gun higher or lower on screen, further away or
+    // closer, back in place as it aims (the sights line up).
+    const float hip = 1.0f - std::clamp(f.ads, 0.0f, 1.0f);
+    const float lift = in.gunHeight * hip, push = in.gunDistance * hip;
+    if (lift != 0.0f || push != 0.0f)
+        for (std::size_t b = 0; b + 11 < g_bones.size(); b += 12) {
+            g_bones[b + 7] += lift;  // view space: y up
+            g_bones[b + 11] += push; // z forward
+        }
     const float fovY = mw2input::VerticalFov(mw2input::LensFov(in.cgFov, f.ads_zoom_fov, f.ads));
     if (f.flags & CV_VM_SCOPED) {
         // Behind the scope: MW2's lens, no view model (iw4L viewweapon_drawgun).
@@ -368,6 +377,11 @@ float Update(RuntimeBridge& runtime, const Input& in) {
     g_fxQuads.clear();
     g_fxLights.clear();
     if (in.muzzleFlash) runtime.VmFx(g_fxQuads, g_fxLights);
+    for (CvVmFxQuad& q : g_fxQuads) // the flash stays at the muzzle
+        for (auto& c : q.corners) {
+            c[1] += lift;
+            c[2] += push;
+        }
     {
         std::vector<vmrender::FxQuad> fx = FlashQuads(g_fxQuads, in.muzzleFlashStrength);
         Lock lock;
