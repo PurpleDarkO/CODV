@@ -48,11 +48,18 @@ bool RuntimeBridge::Load(const wchar_t* dllPath, const std::string& dataRoot, co
         return false;
     // Optional exports (additions to the ABI): missing in an older runtime, the host does without.
     splash_ = reinterpret_cast<CvMw2SplashFn>(GetProcAddress(module_, "cv_mw2_splash"));
+    vmMeshDetails_ = reinterpret_cast<CvVmMeshDetailsFn>(GetProcAddress(module_, "cv_vm_mesh_details"));
     text_ = reinterpret_cast<CvMw2TextFn>(GetProcAddress(module_, "cv_mw2_text"));
     blockedWhy_ = reinterpret_cast<CvMw2BlockedWhyFn>(GetProcAddress(module_, "cv_mw2_blocked_why"));
     gunAttachments_ = reinterpret_cast<CvMw2GunAttachmentsFn>(GetProcAddress(module_, "cv_mw2_gun_attachments"));
+    setGun_ = reinterpret_cast<CvMw2SetGunFn>(GetProcAddress(module_, "cv_mw2_set_gun"));
+    gunGroup_ = reinterpret_cast<CvMw2GunGroupFn>(GetProcAddress(module_, "cv_mw2_gun_group"));
+    gunCamos_ = reinterpret_cast<CvMw2GunGroupFn>(GetProcAddress(module_, "cv_mw2_gun_camos"));
     meleeDamage_ = reinterpret_cast<CvMw2MeleeDamageFn>(GetProcAddress(module_, "cv_mw2_melee_damage"));
     shieldHit_ = reinterpret_cast<CvMw2ShieldHitFn>(GetProcAddress(module_, "cv_mw2_shield_hit"));
+    classScreen_ = reinterpret_cast<CvMw2ClassScreenFn>(GetProcAddress(module_, "cv_mw2_class_screen"));
+    classNames_ = reinterpret_cast<CvMw2ClassNamesFn>(GetProcAddress(module_, "cv_mw2_class_names"));
+    worldSoldier_ = reinterpret_cast<CvMw2WorldSoldierFn>(GetProcAddress(module_, "cv_mw2_world_soldier"));
     scorebar_ = reinterpret_cast<CvMw2ScorebarFn>(GetProcAddress(module_, "cv_mw2_scorebar"));
     boardNotice_ = reinterpret_cast<CvMw2BoardNoticeFn>(GetProcAddress(module_, "cv_mw2_board_notice"));
     aliasLoop_ = reinterpret_cast<CvAliasLoopFn>(GetProcAddress(module_, "cv_alias_loop"));
@@ -197,6 +204,18 @@ std::uint32_t RuntimeBridge::Mw2GunAttachments(std::uint32_t index) const {
     return gunAttachments_(runtime_, index);
 }
 
+std::uint32_t RuntimeBridge::Mw2SetGun(std::uint32_t slot, std::uint32_t pos) const {
+    return runtime_ && setGun_ ? setGun_(runtime_, slot, pos) : 0u;
+}
+
+std::uint32_t RuntimeBridge::Mw2GunGroup(std::uint32_t index) const {
+    return runtime_ && gunGroup_ ? gunGroup_(runtime_, index) : 0u;
+}
+
+std::uint32_t RuntimeBridge::Mw2GunCamos(std::uint32_t index) const {
+    return runtime_ && gunCamos_ ? gunCamos_(runtime_, index) : 0u;
+}
+
 std::string RuntimeBridge::Mw2GunLabel(std::uint32_t index) const {
     if (!runtime_) return {};
     CvWeaponInfo w{};
@@ -294,6 +313,18 @@ float RuntimeBridge::MeleeDamage(const char* name) const {
     return runtime_ && meleeDamage_ ? meleeDamage_(runtime_, name) : 0.0f;
 }
 
+bool RuntimeBridge::ClassScreen(const CvClassScreen* screen) {
+    return runtime_ && classScreen_ && classScreen_(runtime_, screen) != 0;
+}
+
+bool RuntimeBridge::WorldSoldier(const CvWorldSoldier& s) {
+    return runtime_ && worldSoldier_ && worldSoldier_(runtime_, &s) != 0;
+}
+
+bool RuntimeBridge::ClassNames(const char* names) {
+    return runtime_ && classNames_ && classNames_(runtime_, names) != 0;
+}
+
 void RuntimeBridge::ShieldHit() {
     if (runtime_ && shieldHit_) shieldHit_(runtime_);
 }
@@ -343,6 +374,13 @@ bool RuntimeBridge::VmMesh(std::uint32_t meshId, VmMeshData& out) {
     out.vertices.resize(info.vertex_count);
     out.indices.resize(info.index_count);
     out.draws.resize(info.draw_count);
-    return vmMeshData_(runtime_, meshId, out.vertices.data(), info.vertex_count, out.indices.data(), info.index_count,
-                       out.draws.data(), info.draw_count) != 0;
+    if (vmMeshData_(runtime_, meshId, out.vertices.data(), info.vertex_count, out.indices.data(), info.index_count,
+                    out.draws.data(), info.draw_count) == 0)
+        return false;
+    out.details.clear();
+    if (vmMeshDetails_) {
+        out.details.resize(info.draw_count);
+        if (vmMeshDetails_(runtime_, meshId, out.details.data(), info.draw_count) != info.draw_count) out.details.clear();
+    }
+    return true;
 }

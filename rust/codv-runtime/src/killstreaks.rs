@@ -79,6 +79,8 @@ pub struct Streaks {
     /// The player's own kill count per reward id (CV_OPT_KS_KILLS_FIRST..), None: the table's. Over every
     /// other count (spaced or MW2's).
     custom: [Option<i32>; 11],
+    /// MW2's Hardline (CV_OPT_PERK2): every reward one kill sooner (_class.gsc setKillstreaks), never under one.
+    pub hardline: bool,
     pub streak: i32,
     held: Vec<u32>,
 }
@@ -102,6 +104,7 @@ impl Streaks {
             spaced: false,
             emp_kills: None,
             custom: [None; 11],
+            hardline: false,
             streak: 0,
             held: Vec::new(),
         }
@@ -117,8 +120,13 @@ impl Streaks {
     }
 
     /// The kills reward `id` needs (the player's own count, else CODV's spaced or MW2's, with CODV's EMP
-    /// override on MW2's).
+    /// override on MW2's), one less with Hardline.
     pub fn kills_for(&self, id: u32) -> Option<i32> {
+        let less = i32::from(self.hardline);
+        self.base_kills(id).map(|k| (k - less).max(1))
+    }
+
+    fn base_kills(&self, id: u32) -> Option<i32> {
         if let Some(k) = self.custom.get(id as usize).copied().flatten() {
             return Some(k);
         }
@@ -376,5 +384,16 @@ mod tests {
         assert_eq!(p.kills_for(NUKE), Some(35));
         p.spaced = false;
         assert_eq!(p.kills_for(NUKE), Some(25));
+    }
+
+    #[test]
+    fn hardline_brings_every_reward_one_kill_sooner() {
+        let mut s = Streaks::new(&[]);
+        let uav = s.kills_for(UAV).unwrap();
+        let nuke = s.kills_for(NUKE).unwrap();
+        s.hardline = true;
+        assert_eq!((s.kills_for(UAV), s.kills_for(NUKE)), (Some(uav - 1), Some(nuke - 1)));
+        assert!(s.set_kills(UAV, Some(1)));
+        assert_eq!(s.kills_for(UAV), Some(1), "never under one");
     }
 }

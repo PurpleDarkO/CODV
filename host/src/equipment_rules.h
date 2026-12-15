@@ -9,7 +9,11 @@
 namespace equip {
 
 // The frag button's (CodVLegacy.ini Lethal, the runtime's CV_OPT_LETHAL).
-enum Lethal { kFrag = 0, kSemtex = 1, kC4 = 2, kClaymore = 3, kThrowingKnife = 4 };
+// kTacticalInsertion (tactical_insertion.h) and kBlastShield (blast_shield.h): MW2's equipment the host does;
+// the runtime carries no grenade for them.
+enum Lethal { kFrag = 0, kSemtex = 1, kC4 = 2, kClaymore = 3, kThrowingKnife = 4, kTacticalInsertion = 5, kBlastShield = 6 };
+// The host's equipment: no grenade on the frag button.
+inline bool HostEquipment(int lethal) { return lethal == kTacticalInsertion || lethal == kBlastShield; }
 
 inline constexpr float kUnit = 0.0254f; // metres per MW2 unit
 // Blasts: MW2's explosionRadius 256 units (6.5 m).

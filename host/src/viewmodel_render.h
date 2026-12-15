@@ -24,6 +24,8 @@ using LogFn = void (*)(const char*);
 struct Draw {
     UINT first = 0, count = 0, flags = 0; // CvVmDrawFlags
     int color = -1, normal = -1;          // into Mesh::textures
+    int detail = -1;                      // MW2's detail map (camouflage, paint grain): colour times twice it
+    float detailScale[2] = {1, 1};        // its tiling over the UVs
     float uv[4] = {};                     // its UVs' bounds (u0, v0, u1, v1): the heartbeat screen's display
 };
 
@@ -54,12 +56,23 @@ struct Frame {
     float light = 1.0f;       // key light intensity (time of day, interiors)
     float ambient = 0.35f;
     bool scene = true;        // light it by the frame behind it too (else `light` and `ambient` alone)
+    bool sun = false;         // the key light from sunView (GTA's sun), else above and behind the eye
+    float sunView[3] = {};
     // GTA's HUD the gun must stay under (the radar in the bottom left corner): screen fractions x0, y0, x1,
     // y1 of a box left out of the gun (x1 <= x0: none).
     float keepOut[4] = {};
     float keepOutAlpha = 0.18f; // how much of the gun shows in that box (0: none)
     heartbeat::Screen tracker;  // the heartbeat sensor's display (on the CV_VM_DRAW_TRACKER surface)
     std::vector<FxQuad> fx;     // MW2's muzzle flash, drawn after the gun, in its order
+    // MW2's soldier in the world (third person): drawn far out, hidden where GTA's scene depth
+    // (depth_probe.h) is nearer, read against GTA's camera clip planes (metres).
+    bool world = false;
+    bool soldier = false; // MW2's soldier (the class screen's or the world's), not a gun in hand
+    // MW2's soldier's own shadow (world only): the ground under him in view space (xyz normal, w distance).
+    bool shadow = false;
+    float plane[4] = {0, 1, 0, 0};
+    float feet[3] = {0, 0, 0}; // his feet in view space (inches): the sun's box is centred on him
+    float worldNear = 0.15f, worldFar = 10000.0f;
 };
 
 void SetLog(LogFn log);

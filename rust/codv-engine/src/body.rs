@@ -39,6 +39,8 @@ pub mod retarget;
 
 /// Player animation script events (anim_iw4 ANIM_ET_*).
 pub mod event {
+    /// Hurt: the script's PAIN event (MW2's flinch).
+    pub const PAIN: u8 = 0;
     pub const FIREWEAPON: u8 = anim_iw4::ANIM_ET_FIREWEAPON;
     pub const LAND: u8 = 5;
     pub const DROPWEAPON: u8 = anim_iw4::ANIM_ET_DROPWEAPON;
@@ -175,7 +177,7 @@ fn conditions(ps: &PlayerState, gun: Option<GunAnim>, movetype: Option<u8>, stra
     c
 }
 
-fn strafing(ps: &PlayerState, forward: i8, right: i8) -> u8 {
+pub(crate) fn strafing(ps: &PlayerState, forward: i8, right: i8) -> u8 {
     let (forward, right) = (f32::from(forward), f32::from(right));
     let len = (forward * forward + right * right).sqrt();
     let speed_sq = ps.velocity[0] * ps.velocity[0] + ps.velocity[1] * ps.velocity[1];
@@ -281,6 +283,8 @@ pub struct Body {
     last_strafing: u8,
     seed: u32,
     time_ms: i32,
+    /// The legs' yaw off the view (degrees, left positive) and the view's yaw last tick (legs.rs).
+    leg_yaw: crate::legs::Legs,
     /// The first failure, kept for the log (the body then holds its last pose).
     pub error: Option<String>,
 }
@@ -301,6 +305,7 @@ impl Body {
             last_strafing: 0,
             seed: 0x1234_5678,
             time_ms: 0,
+            leg_yaw: crate::legs::Legs::default(),
             error: None,
         }
     }
@@ -313,6 +318,13 @@ impl Body {
     pub fn playing(&self) -> (&str, &str) {
         let name = |i: u16| if i == 0 { "" } else { self.src.tree.node(i).map_or("", |n| n.name.as_str()) };
         (name(self.legs), name(self.torso))
+    }
+
+    /// The legs' animation's speed in its own clip (units per second, 0 standing) and the rate it plays at
+    /// now (MW2's client rate: the distance moved over the clip's speed), for the log.
+    pub fn legs_rate(&self) -> (f32, f32) {
+        let rate = self.runtime.as_ref().and_then(|rt| rt.states().get(self.legs as usize)).map_or(0.0, |s| s.rate);
+        (self.legs_rate.move_speed, rate)
     }
 
     fn duration(&self, anim: u16) -> i32 {
@@ -529,6 +541,7 @@ impl Body {
         for &e in events {
             self.event(player, gun, e);
         }
+        self.leg_yaw.tick(player, dt);
         if let Err(e) = self.advance(player, dt)
             && self.error.is_none()
         {
@@ -539,17 +552,27 @@ impl Body {
     /// The soldier skeleton posed (model space: IW4 units, feet at the
     /// origin, facing +X), with MW2's player controller.
     pub fn pose(&self, player: &Mw2Player) -> Vec<Mat4> {
-        let dobj = &self.src.dobj;
+        self.pose_on(player, &self.src.dobj)
+    }
+
+    /// The same pose on another DObj built on the soldier's body (model 0: the
+    /// skeleton's bones; a head and a gun attached to it follow its tags), as
+    /// iw4L poses a remote player's body, head and weapon together.
+    pub fn pose_on(&self, player: &Mw2Player, dobj: &DObj) -> Vec<Mat4> {
         let request = self.runtime.clone().map(DObjPoseRequest::with_tree).unwrap_or_else(DObjPoseRequest::bind_pose);
         let flags = player.ps.pm_flags;
         let input = PlayerControllerInput {
             view_pitch_deg: player.ps.viewangles[0],
             prone: flags & playerstate_iw4::pm_flags::PRONE != 0,
             crouch: flags & playerstate_iw4::pm_flags::CROUCH != 0,
-            lean_frac: 0.0,
+            // CODV's lean (ps.leanf, left negative) through MW2's own lean controllers: the torso tilts and
+            // shifts as a leaning MW2 player's does.
+            lean_frac: player.ps.leanf.clamp(-1.0, 1.0),
         };
+        let legs = self.leg_yaw.offset();
         xmodel_runtime::pose_dobj_with_controller(dobj, &request, Mat4::IDENTITY, |d, _, locals| {
-            xmodel_runtime::apply_player_controller(d, locals, input);
+            let done = xmodel_runtime::apply_player_controller(d, locals, input);
+            crate::legs::apply(d, locals, input, done, legs);
         })
         .unwrap_or_else(|_| dobj.compose(&dobj.bind_locals(), Mat4::IDENTITY))
     }

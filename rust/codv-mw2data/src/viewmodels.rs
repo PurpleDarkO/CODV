@@ -44,6 +44,11 @@ pub struct WeaponModels {
     /// The rocket shown on the gun while it is loaded (WeaponDef rocketModel: the RPG-7's
     /// viewmodel_rpg7_rocket on tag_rocket); empty: none.
     pub rocket: String,
+    /// The gun as others see it (WeaponDef worldModel: `weapon_ak47`, held by a soldier); empty: none.
+    pub world: String,
+    /// The gun's camouflages (CAMOS' order; empty where the weapon has none): first person and world models.
+    pub camos: [String; 8],
+    pub world_camos: [String; 8],
 }
 
 /// What a zone held for first person.
@@ -91,7 +96,7 @@ struct Sink {
     material_slots: HashMap<Ptr, usize>,
     image_slots: HashMap<Ptr, usize>,
     images: Vec<Image>,
-    defs: HashMap<Ptr, (String, String, String)>,
+    defs: HashMap<Ptr, (String, String, String, String)>,
     notetrack_defs: HashMap<Ptr, Vec<(String, String)>>,
     hud_defs: HashMap<Ptr, [String; 4]>,
     /// Effects captured, by asset slot (and header).
@@ -104,6 +109,10 @@ struct Sink {
     /// The other XModels (not first person, not a body), by lower-case name: captured after the walk
     /// when an effect's model element throws them (the brass).
     other_models: HashMap<String, XModelGeometry>,
+    /// Camouflage models met before the gun whose surfaces they share (captured after the walk).
+    later_models: Vec<XModelGeometry>,
+    /// A camouflage model's gun (lower case; from the weapons' model lists).
+    camo_source: HashMap<String, String>,
     found: Found,
     /// XModel names by asset slot, for weapons naming models loaded earlier.
     xmodel_names: std::collections::HashMap<Ptr, Ptr>,
@@ -118,6 +127,7 @@ fn vm_sprite(kind: u8) -> bool {
 // MaterialTextureDef semantics (TS_*).
 const TS_2D: u8 = 0;
 const TS_COLOR_MAP: u8 = 2;
+const TS_DETAIL_MAP: u8 = 3;
 const TS_NORMAL_MAP: u8 = 5;
 const TS_SPECULAR_MAP: u8 = 8;
 const TS_WATER_MAP: u8 = 11;
@@ -141,6 +151,19 @@ pub fn is_fpv_model(name: &str) -> bool {
 /// animations are authored on; F4b retargets it onto the GTA ped).
 pub fn is_body_model(name: &str) -> bool {
     name.starts_with("mp_body_")
+}
+
+const SHARED_LATER: &str = "which this zone did not hold";
+const NO_SURFACES: &str = "LOD 0 without surfaces";
+
+/// MW2's camouflages, in the order of a weapon's models (WeaponDef gunXModel / worldModel 1..8; 0 is none): the
+/// suffix of each camouflage model's name (mp/camoTable.csv's).
+pub const CAMOS: [&str; 8] =
+    ["woodland", "desert", "arctic", "digital", "red_urban", "red_tiger", "blue_tiger", "orange_fall"];
+
+/// Multiplayer soldier heads (put on a body's j_spine4).
+pub fn is_head_model(name: &str) -> bool {
+    name.starts_with("head_")
 }
 
 fn half_to_f32(bits: u16) -> f32 {
@@ -286,10 +309,21 @@ impl Sink {
                     TS_COLOR_MAP | TS_2D => &mut material.color_map,
                     TS_NORMAL_MAP => &mut material.normal_map,
                     TS_SPECULAR_MAP => &mut material.specular_map,
+                    TS_DETAIL_MAP => &mut material.detail_map,
                     _ => continue,
                 };
                 if slot.is_empty() {
                     *slot = image;
+                }
+            }
+        }
+        // The detail map's tiling (MaterialConstantDef "detailScale": nameHash, name[12], literal[4]).
+        if let Some(c) = g.constants.filter(|_| !material.detail_map.is_empty()) {
+            for i in 0..g.constant_count.min(32) {
+                let e = c.at(i * 32);
+                let name: Vec<u8> = (0..12).map_while(|k| s.u8_at(e, 4 + k).ok().filter(|b| *b != 0)).collect();
+                if name == b"detailScale" {
+                    material.detail_scale = [s.f32_at(e, 16).unwrap_or(0.0), s.f32_at(e, 20).unwrap_or(0.0)];
                 }
             }
         }
@@ -522,16 +556,21 @@ impl Sink {
         let Some(surfaces) = g.lod_xsurfaces[0] else {
             // Camouflage variants reuse another model's surfaces (named in the LOD
             // info) with materials of their own.
+            // Without that name: the gun the camouflage's own name is made from (viewmodel_ak47_tactical_woodland:
+            // viewmodel_ak47_tactical).
             let source = g.lod_surface_names[0]
                 .and_then(|p| s.cstr(p).ok())
                 .map(|n| n.trim_start_matches(',').to_owned())
-                .ok_or_else(|| e("LOD 0 without surfaces"))?;
+                .filter(|n| !n.is_empty())
+                .or_else(|| self.camo_source.get(&name.to_ascii_lowercase()).cloned())
+                .or_else(|| CAMOS.iter().find_map(|c| name.strip_suffix(&format!("_{c}")).map(str::to_owned)))
+                .ok_or_else(|| e(NO_SURFACES))?;
             let shared = self
                 .found
                 .models
                 .iter()
                 .find(|m| m.name.eq_ignore_ascii_case(&source))
-                .ok_or_else(|| e(&format!("shares the surfaces of {source}, which this zone did not hold")))?;
+                .ok_or_else(|| e(&format!("shares the surfaces of {source}, {SHARED_LATER}")))?;
             if shared.surfaces.len() != count || shared.bone_names.len() != model.bone_names.len() {
                 return Err(e(&format!("does not match the surfaces of {source}")));
             }
@@ -711,6 +750,10 @@ impl AssetLinkSink for Sink {
                                 self.other_models.insert(name.to_ascii_lowercase(), g);
                             }
                         }
+                        // A camouflage before its gun (or before the weapon that names its gun): again after the walk.
+                        Err(why) if why.contains(SHARED_LATER) || why.ends_with(NO_SURFACES) => {
+                            self.later_models.push(g)
+                        }
                         Err(why) => self.found.skipped.push(why),
                     }
                 }
@@ -728,6 +771,9 @@ impl AssetLinkSink for Sink {
                                 gun,
                                 ascii_name(s, g.hand_xmodel_name).unwrap_or_default(),
                                 ascii_name(s, g.rocket_model_name).unwrap_or_default(),
+                                ascii_name(s, g.world_model_name)
+                                    .or_else(|| ascii_name(s, g.world_model_names[0]))
+                                    .unwrap_or_default(),
                             );
                             if let Some(def) = def {
                                 self.defs.insert(def, m.clone());
@@ -737,7 +783,19 @@ impl AssetLinkSink for Sink {
                         (None, Some(def)) => self.defs.get(&def).cloned(),
                         _ => None,
                     };
-                    if let Some((gun, hands, rocket)) = models {
+                    // The camouflages: gunXModel / worldModel 1..8 share model 0's surfaces.
+                    let names = |a: &[Option<Ptr>; 16]| -> [String; 8] {
+                        std::array::from_fn(|i| ascii_name(s, a[i + 1]).unwrap_or_default().to_ascii_lowercase())
+                    };
+                    let (camos, world_camos) = (names(&g.gun_xmodel_names), names(&g.world_model_names));
+                    for (list, first) in [(&camos, g.gun_xmodel_names[0]), (&world_camos, g.world_model_names[0])] {
+                        if let Some(first) = ascii_name(s, first) {
+                            for c in list.iter().filter(|c| !c.is_empty()) {
+                                self.camo_source.insert(c.clone(), first.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                    if let Some((gun, hands, rocket, world)) = models {
                         let mut hide_tags = Vec::new();
                         if let Some(arr) = g.hide_tags {
                             for i in 0..32 {
@@ -748,7 +806,10 @@ impl AssetLinkSink for Sink {
                                 }
                             }
                         }
-                        self.found.weapon_models.insert(name.clone(), WeaponModels { gun, hands, hide_tags, rocket });
+                        self.found.weapon_models.insert(
+                            name.clone(),
+                            WeaponModels { gun, hands, hide_tags, rocket, world, camos, world_camos },
+                        );
                     }
                 }
                 if let Some(g) = s.weapon()
@@ -911,7 +972,12 @@ impl AssetLinkSink for Sink {
     }
 
     fn capture_raw_file(&mut self, name: &str, data: &[u8], zlib_compressed: bool) -> fastfile_iw4::Result<()> {
-        if name == crate::playeranim::MULTIPLAYER_ANIMTREE_PATH || name == crate::playeranim::PLAYERANIM_SCRIPT_PATH {
+        // MW2's multiplayer scripts too: the rules CODV reads its perks and equipment from (perk_notes).
+        let script = name.starts_with("maps/mp/") && name.ends_with(".gsc");
+        if script
+            || name == crate::playeranim::MULTIPLAYER_ANIMTREE_PATH
+            || name == crate::playeranim::PLAYERANIM_SCRIPT_PATH
+        {
             let mut bytes = if zlib_compressed {
                 miniz_oxide::inflate::decompress_to_vec_zlib(data).unwrap_or_default()
             } else {
@@ -1021,6 +1087,8 @@ pub fn capture(image: &[u8]) -> Result<Found, String> {
         eject_defs: HashMap::new(),
         hand_anim_defs: HashMap::new(),
         other_models: HashMap::new(),
+        later_models: Vec::new(),
+        camo_source: HashMap::new(),
         xmodel_names: HashMap::new(),
         found: Found::default(),
     };
@@ -1030,17 +1098,48 @@ pub fn capture(image: &[u8]) -> Result<Found, String> {
         sink.found.effects.values().flat_map(|e| e.elems.iter().flat_map(|x| x.models.iter())).cloned().collect();
     thrown.sort_unstable_by_key(|n| n.to_ascii_lowercase());
     thrown.dedup_by_key(|n| n.to_ascii_lowercase());
-    for name in thrown {
-        let key = name.to_ascii_lowercase();
-        if sink.found.models.iter().any(|m| m.name.eq_ignore_ascii_case(&key)) {
-            continue;
-        }
-        let Some(g) = sink.other_models.get(&key).copied() else { continue };
-        match sink.capture_model(&stream, g, true) {
+    for g in std::mem::take(&mut sink.later_models) {
+        match sink.capture_model(&stream, g, false) {
             Ok(Some(m)) => sink.found.models.push(m),
             Ok(None) => {}
             Err(why) => sink.found.skipped.push(why),
         }
+    }
+    // Variants name no models of their own: their gun's camouflages.
+    let mut camos: HashMap<String, ([String; 8], [String; 8])> = HashMap::new();
+    for w in sink.found.weapon_models.values().filter(|w| w.camos.iter().any(|c| !c.is_empty())) {
+        camos.entry(w.gun.to_ascii_lowercase()).or_insert_with(|| (w.camos.clone(), w.world_camos.clone()));
+    }
+    for w in sink.found.weapon_models.values_mut().filter(|w| w.camos.iter().all(String::is_empty)) {
+        if let Some((c, wc)) = camos.get(&w.gun.to_ascii_lowercase()) {
+            (w.camos, w.world_camos) = (c.clone(), wc.clone());
+        }
+    }
+    // The menu soldier's (the Create-a-Class pose): the guns as others see them and the soldiers' heads.
+    thrown.extend(sink.found.weapon_models.values().map(|w| w.world.clone()).filter(|w| !w.is_empty()));
+    thrown.extend(
+        sink.found.weapon_models.values().flat_map(|w| w.world_camos.iter().cloned()).filter(|w| !w.is_empty()),
+    );
+    thrown.extend(sink.other_models.keys().filter(|k| is_head_model(k)).cloned());
+    thrown.sort_unstable_by_key(|n| n.to_ascii_lowercase());
+    thrown.dedup_by_key(|n| n.to_ascii_lowercase());
+    // Twice: a camouflage named before its gun takes the gun's surfaces on the second pass.
+    let mut again = Vec::new();
+    for pass in 0..2 {
+        for name in std::mem::take(&mut thrown) {
+            let key = name.to_ascii_lowercase();
+            if sink.found.models.iter().any(|m| m.name.eq_ignore_ascii_case(&key)) {
+                continue;
+            }
+            let Some(g) = sink.other_models.get(&key).copied() else { continue };
+            match sink.capture_model(&stream, g, true) {
+                Ok(Some(m)) => sink.found.models.push(m),
+                Ok(None) => {}
+                Err(why) if pass == 0 && why.contains(SHARED_LATER) => again.push(name),
+                Err(why) => sink.found.skipped.push(why),
+            }
+        }
+        thrown = std::mem::take(&mut again);
     }
     for img in std::mem::take(&mut sink.images) {
         sink.found.images.entry(img.name.clone()).or_insert(img);

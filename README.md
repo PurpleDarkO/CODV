@@ -72,6 +72,7 @@ menu) hands everything back to GTA. Each switch-on brings new random MW2 guns (b
 | In a shop (Ammu-Nation, clothes, barber, tattoo, masks): GTA has you, then its "press E" | hold E, then E | hold D-pad right, then D-pad right |
 | Take a ladder | walk into it | Y |
 | Third-person camera (`ThirdPersonKey=1`; off by default) | C | Back |
+| Create a Class: guns, attachments, grenades, perks (`ClassKey`, `ClassChord`) | B | Back + X |
 | CODV menu | + (or numpad +; `MenuKey`) | Back + LB |
 
 These are GTA's own control actions, so your GTA key bindings carry over. While CODV drives you, F is the knife
@@ -103,7 +104,10 @@ extended mags, the heartbeat sensor (its screen shows the hostiles ahead) and th
 shotgun, which X (D-pad down) switches to and back, with MW2's animations and their own rounds. Akimbo puts a
 gun in each hand, as MW2's dual wield: the attack button (RT, left mouse) fires the left one, the aim button (LT,
 right mouse) the right one, each with its own magazine, muzzle flash, brass and row of rounds on the HUD (no
-aiming down the sights). The menu's attachment rows name the gun they go on and offer only what it takes.
+aiming down the sights). On the Create a Class screen each gun offers only the attachments it takes in MW2.
+Its perks, each with its Pro: Marathon, Sleight of Hand or Scavenger; Lightweight, Stopping Power, Hardline or
+Danger Close; Commando, Steady Aim or Last Stand. Five custom classes, as MW2's: the screen opens on the equipped
+one; Esc / B shows the list to pick another.
 The Riot Shield is a primary (on 3 with the sniper rifles when weapon sets are on): the trigger bashes, and it
 stops gunfire while every armed enemy in sight is on its side (in front with it in hand, behind with it on your
 back). GTA cannot tell where a bullet came from, so one enemy elsewhere and every shot hurts.
@@ -173,7 +177,7 @@ switch and six sections (right / A / Enter opens one, B / Backspace goes back):
 
 | Section | Settings |
 |---|---|
-| Weapons | weapon sets, random guns, primary / secondary, Stinger / Javelin missiles, spare ammo, grenades carried, lethal (frag / Semtex / C4 / Claymore / throwing knife), tactical (flashbang / stun / smoke), Scavenger, number keys, recoil, damage, tracers, MW2 attachments, shots (below), weapon volume |
+| Weapons | weapon sets, random guns, Stinger / Javelin missiles, spare ammo, grenades carried, Scavenger, number keys, recoil, damage, tracers, shots (below), weapon volume (your guns, attachments, grenades and perks are on the Create a Class screen: B or Back + X) |
 | Movement | reload while sprinting, MW2 movement, mouse sensitivity, invert look, field of view, gun height and distance, third person, sprint speed and time, jump height, MW2's jump slowdown, fall damage, smooth collision, quick jump, forced first person |
 | Parkour | slide (speed, length), dive, auto vault (from what height), mantle speed, high climb (up to what height), movement sounds |
 | HUD | MW2's HUD, stamina bar, crosshair, hitmarker, hit sounds, gun lighting, gun over radar, minimap follows view, body animation, debug overlay |

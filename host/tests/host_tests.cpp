@@ -4,6 +4,14 @@
 // codv_host_tests) and on any C++20 compiler:
 //   g++ -std=c++20 -Ihost/include -Ihost/src host/tests/host_tests.cpp host/src/host_data.cpp
 #include "aim.h"
+#include "cac.h"
+#include "perk_rules.h"
+#include "deathstreak_rules.h"
+#include "world_soldier_math.h"
+#include "sun_light_math.h"
+#include "blast_shield_rules.h"
+#include "perk_change.h"
+#include "laststand_rules.h"
 #include "dds.h"
 #include "codv_runtime.h"
 #include "controls.h"
@@ -853,7 +861,404 @@ static void RadarBox() {
     CHECK(s[2] > b[2] && s[1] < b[1]);
 }
 
+// MW2's Create-a-Class popups: groups, guns in MW2's order, attachments one after the other, the lists.
+static void ClassScreen() {
+    using cac::Key;
+    cac::Catalog cat;
+    // Guns 0 m4 (assault 1, place 0), 1 famas (assault, 1), 2 riot shield (group 5 alone), 3 usp (handguns 8),
+    // 4 a gun MW2's menus do not offer.
+    cat.gunGroups = {1u | 0u << 8, 1u | 1u << 8, 5u, 8u, 0u};
+    // Bits 16.. name the attachment already on the gun: its pairs (here every other one).
+    cat.takes = [](int key) -> std::uint32_t {
+        const int gun = key & 0xffff, first = key >> 16;
+        const std::uint32_t all = gun == 0 ? (1u << 3 | 1u << 6 | 1u << 9) : gun == 3 ? (1u << 14) : 0u;
+        return all & ~(1u << first);
+    };
+    cat.attachments = 14;
+    cat.lethals = {0, 1, 4, 3, 2};
+    cat.specials = {1, 2, 3, 0};
+    cat.perks[0] = {1, 2, 0};
+    CHECK(cat.Guns(1) == (std::vector<int>{0, 1}));
+    CHECK(cat.Groups(false) == (std::vector<int>{1, 5}) && cat.Groups(true) == (std::vector<int>{8}));
+
+    cac::Class c;
+    c.perks[0] = perks::kBling; // the second attachment is Bling's
+    c.primary = 1;
+    c.attach[0] = 3;
+    cac::Screen s;
+    // MW2's list of classes first: the cursor wraps, a class picked opens it on its primary.
+    CHECK(s.list && s.cls == 0);
+    s.Press(Key::Up, c, cat);
+    CHECK(s.cls == cac::kClasses - 1);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Down, c, cat);
+    CHECK(s.Press(Key::Accept, c, cat) && !s.list && s.picked == 1 && s.slot == cac::kPrimary);
+    s.picked = -1;
+    CHECK(s.Press(Key::Accept, c, cat) && s.Top()->kind == cac::kGroups);
+    CHECK(s.Top()->items == (std::vector<int>{1, 5}) && s.Top()->cursor == 0); // the famas's group
+    s.Press(Key::Accept, c, cat);
+    CHECK(s.Top()->kind == cac::kWeapons && s.Top()->arg == 1 && s.Top()->cursor == 1); // on the famas
+    s.Press(Key::Up, c, cat);
+    s.Press(Key::Accept, c, cat); // the M4: a new gun comes bare, its attachments next
+    CHECK(c.primary == 0 && c.attach[0] == 0 && c.attach[1] == 0);
+    CHECK(s.Top()->kind == cac::kAttachments && s.Top()->arg == 0);
+    CHECK(s.Top()->items == (std::vector<int>{0, 3, 6, 9})); // "none" and what the M4 takes
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat); // ACOG, then the second attachment without it
+    CHECK(c.attach[0] == 3 && s.Top()->arg == 1 && s.Top()->items == (std::vector<int>{0, 6, 9}));
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat); // FMJ: done, back on the slots
+    CHECK(c.attach[1] == 6 && s.stack.empty() && s.slot == cac::kPrimary);
+
+    // "None" first clears the second; Back closes one popup at a time, then the screen.
+    s.Press(Key::Accept, c, cat);
+    s.Press(Key::Accept, c, cat);
+    s.Press(Key::Accept, c, cat); // the M4 again: kept with its attachments
+    CHECK(c.attach[0] == 3 && c.attach[1] == 6 && s.Top()->cursor == 1);
+    s.Press(Key::Up, c, cat);
+    s.Press(Key::Accept, c, cat);
+    CHECK(c.attach[0] == 0 && c.attach[1] == 0 && s.stack.empty());
+    s.Press(Key::Accept, c, cat);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat); // the Riot Shield: its group is the gun, and it takes no attachment
+    CHECK(c.primary == 2 && s.stack.empty());
+    s.Press(Key::Accept, c, cat);
+    CHECK(s.Press(Key::Back, c, cat) && s.stack.empty() && !s.list);
+    CHECK(s.Press(Key::Back, c, cat) && s.list); // back on the classes
+    CHECK(!s.Press(Key::Back, c, cat));          // close
+    s.Press(Key::Accept, c, cat);                // the class again, on its primary
+    CHECK(!s.list && s.slot == cac::kPrimary && s.picked == 1);
+
+    // The secondary, the equipment, the perks; the slots wrap.
+    s.Press(Key::Down, c, cat);
+    CHECK(s.slot == cac::kSecondary);
+    s.Press(Key::Accept, c, cat);
+    s.Press(Key::Accept, c, cat); // handguns: the USP alone, then its attachments (the tactical knife)
+    CHECK(c.secondary == 3 && s.Top()->arg == 2 && s.Top()->items == (std::vector<int>{0, 14}));
+    s.Press(Key::Back, c, cat);
+    CHECK(s.Top()->kind == cac::kGroups); // back on the groups, the USP kept
+    s.Press(Key::Back, c, cat);
+    s.Press(Key::Down, c, cat); // keys 3 and 5's rows, then the equipment
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat);
+    CHECK(s.Top()->kind == cac::kEquipmentList && s.Top()->items == cat.lethals);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat);
+    CHECK(c.lethal == 4 && s.stack.empty()); // the throwing knife
+    c.perks[0] = 0; // no perk 1 yet (Bling was only for the attachments above)
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat);
+    CHECK(s.Top()->kind == cac::kPerks && s.Top()->arg == 0 && s.Top()->cursor == 2); // on "none"
+    s.Press(Key::Up, c, cat);
+    s.Press(Key::Accept, c, cat);
+    CHECK(c.perks[0] == 2);
+    s.slot = cac::kPerk3;
+    s.Press(Key::Down, c, cat);
+    CHECK(s.slot == cac::kDeathstreak); // under the perks, as MW2's
+    cat.deathstreaks = {0, 1, 2, 3, 4};
+    s.Press(Key::Accept, c, cat);
+    CHECK(s.Top() && s.Top()->kind == cac::kDeathstreaks && s.Top()->cursor == 0);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat);
+    CHECK(c.deathstreak == 2 && s.stack.empty()); // Painkiller
+    s.Press(Key::Down, c, cat);
+    CHECK(s.slot == cac::kFaction); // the soldier's faction last
+    s.Press(Key::Accept, c, cat);
+    CHECK(s.Top() && s.Top()->kind == cac::kFactions && s.Top()->items.size() == cac::kFactionCount);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat);
+    CHECK(c.faction == 1 && s.stack.empty()); // the Rangers
+    s.Press(Key::Down, c, cat);
+    CHECK(s.slot == cac::kPrimary);
+    // CODV's keys 3 and 5 under the secondary: their guns alone, from the sniper rifles and the launchers.
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Down, c, cat);
+    CHECK(s.slot == cac::kSniper);
+    s.Press(Key::Accept, c, cat);
+    CHECK(s.Top() && s.Top()->kind == cac::kWeapons && s.Top()->arg == cac::kSniperGroup);
+    s.Press(Key::Back, c, cat);
+    s.Press(Key::Down, c, cat);
+    CHECK(s.slot == cac::kLauncher);
+    s.Press(Key::Down, c, cat);
+    CHECK(s.slot == cac::kEquipment);
+    s.Press(Key::Up, c, cat);
+    s.Press(Key::Up, c, cat);
+    s.Press(Key::Up, c, cat);
+    CHECK(s.slot == cac::kSecondary);
+    s.slot = cac::kPrimary;
+
+    // The primary's camouflage after its attachments (MW2's order: none, desert, arctic, woodland ...); a new
+    // primary comes without one, a gun without camouflages skips the popup, the secondary has none.
+    cat.camos = [](int gun) -> std::uint32_t { return gun == 0 ? 0x1FEu : 0u; };
+    CHECK(cat.Camos(0) == (std::vector<int>{0, 2, 3, 1, 4, 5, 7, 6, 8}) && cat.Camos(3) == (std::vector<int>{0}));
+    s.stack.clear();
+    s.slot = cac::kPrimary;
+    c.primary = 1; // the FAMAS: its group's popup opens on the assault rifles
+    s.Press(Key::Accept, c, cat); // the groups
+    s.Press(Key::Accept, c, cat); // assault: its guns
+    while (s.Top() && s.Top()->kind == cac::kWeapons && s.Top()->items[static_cast<std::size_t>(s.Top()->cursor)] != 0)
+        s.Press(Key::Down, c, cat);
+    c.camo = 5;
+    s.Press(Key::Accept, c, cat); // the m4: its first attachment
+    CHECK(c.primary == 0 && c.camo == 0 && s.Top() && s.Top()->kind == cac::kAttachments);
+    s.Press(Key::Accept, c, cat); // none: no second, the camouflage next
+    CHECK(s.Top() && s.Top()->kind == cac::kCamo && s.Top()->cursor == 0 && s.Top()->items.size() == 9);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Down, c, cat);
+    s.Press(Key::Accept, c, cat);
+    CHECK(c.camo == 1 && s.stack.empty()); // woodland
+    cat.camos = nullptr;
+
+    // Key 3's sniper rifle: its attachments, then its own camouflage; key 5's launcher alone.
+    {
+        cac::Catalog keys;
+        keys.gunGroups = {4u, 9u}; // 0 a sniper rifle, 1 a launcher
+        keys.takes = [](int gun) -> std::uint32_t { return gun == 0 ? (1u << 3) : 0u; };
+        keys.camos = [](int gun) -> std::uint32_t { return gun == 0 ? 0x1FEu : 0u; };
+        keys.attachments = 14;
+        cac::Screen k;
+        k.list = false;
+        cac::Class kc;
+        kc.perks[0] = perks::kBling;
+        kc.camo = 7;
+        k.slot = cac::kSniper;
+        k.Press(Key::Accept, kc, keys); // the sniper rifles
+        k.Press(Key::Accept, kc, keys); // the one: its attachments
+        CHECK(kc.sniper == 0 && k.Top() && k.Top()->kind == cac::kAttachments && k.Top()->arg == 4);
+        k.Press(Key::Down, kc, keys);
+        k.Press(Key::Accept, kc, keys); // the ACOG: the second attachment
+        CHECK(kc.attach[4] == 3 && k.Top() && k.Top()->arg == 5);
+        k.Press(Key::Accept, kc, keys); // none: its camouflage next
+        CHECK(k.Top() && k.Top()->kind == cac::kCamo && k.Top()->arg == 1);
+        k.Press(Key::Down, kc, keys);
+        k.Press(Key::Accept, kc, keys);
+        CHECK(kc.sniperCamo == 2 && kc.camo == 7 && k.stack.empty()); // desert, the primary's untouched
+        k.slot = cac::kLauncher;
+        k.Press(Key::Accept, kc, keys);
+        k.Press(Key::Accept, kc, keys);
+        CHECK(kc.launcher == 1 && k.stack.empty());
+    }
+
+    // No catalogue (an import from before it): main.cpp keeps the screen shut.
+    cac::Catalog flat;
+    flat.gunGroups = {0u, 0u, 0u};
+    CHECK(!flat.Grouped() && cat.Grouped() && flat.Guns(0).empty());
+}
+
+// MW2's perks on GTA's side: Stopping Power and its Pro, Danger Close and its Pro, Scavenger.
+static void PerkRules() {
+    int none[3] = {0, 0, 0};
+    CHECK(perks::BulletScale(none, false) == 1.0f && perks::ExplosiveScale(none, true) == 1.0f);
+    int stopping[3] = {0, perks::kStoppingPower, 0};
+    CHECK(Near(perks::BulletScale(stopping, false), 1.4f) && Near(perks::BulletScale(stopping, true), 1.4f));
+    CHECK(perks::ExplosiveScale(stopping, false) == 1.0f);
+    int danger[3] = {0, perks::kDangerClose, 0};
+    CHECK(Near(perks::ExplosiveScale(danger, false), 1.4f) && Near(perks::ExplosiveScale(danger, true), 2.0f));
+    CHECK(perks::BulletScale(danger, false) == 1.0f);
+    int scavenger[3] = {perks::kScavenger, 0, 0};
+    CHECK(perks::Scavenger(scavenger, false) && perks::Scavenger(none, true) && !perks::Scavenger(none, false));
+    CHECK(perks::kPicks[0] == 5 && perks::kPicks[1] == 5 && perks::kPicks[2] == 6);
+    // Bling: the second attachments only with it.
+    int bling[3] = {perks::kBling, 0, 0};
+    CHECK(perks::SecondAttachment(bling) && !perks::SecondAttachment(none));
+    // A class picked mid-life comes in on the spot (CODV: no wait for the next life).
+    CHECK(perkfx::WhenClassChanges(true, 60.0f, false) == perkfx::Change::Now);
+    CHECK(perkfx::WhenClassChanges(true, 60.0f, true) == perkfx::Change::Now);
+}
+
+// MW2's Last Stand: the reserve under the bar, the fall with the sidearm, the bleed-out, no last stand from a blast.
+// MW2's deathstreaks: the run of deaths without a kill, what each life starts with, Martyrdom's and Copycat's
+// moments, Painkiller's 10 s.
+static void DeathstreakRules() {
+    using namespace deathstreak;
+    State s;
+    Frame f;
+    f.on = true;
+    f.pick = kPainkiller;
+    f.now = 1000;
+    Tick(s, f);
+    const auto die = [&] { f.dead = true, f.now += 100; return Tick(s, f); };
+    const auto live = [&] { f.dead = false, f.now += 100; return Tick(s, f); };
+    die();
+    CHECK(live().earned == kNone);
+    die(), live(), die();
+    Action a = live();
+    CHECK(a.earned == kPainkiller && a.painkillerOn); // the third death in a row
+    f.now += kPainkillerMs;
+    CHECK(Tick(s, f).painkillerOff);
+    f.kills = 1; // a kill: the run starts over
+    Tick(s, f);
+    f.kills = 0;
+    die();
+    CHECK(live().earned == kNone);
+    State m;
+    Frame g;
+    g.on = true, g.pick = kMartyrdom;
+    Tick(m, g);
+    for (int i = 0; i < 4; ++i) g.dead = true, Tick(m, g), g.dead = false, Tick(m, g);
+    g.dead = true;
+    a = Tick(m, g);
+    CHECK(a.martyrdom && a.lifeOver); // the grenade where that life ends
+    State c;
+    Frame h;
+    h.on = true, h.pick = kCopycat;
+    Tick(c, h);
+    int steals = 0;
+    for (int i = 0; i < 4; ++i) h.dead = true, steals += Tick(c, h).copycat ? 1 : 0, h.dead = false, Tick(c, h);
+    CHECK(steals == 1 && c.active == kCopycat); // at the fourth death, for the life after it
+    State off;
+    Frame o; // CODV off: GTA's deaths make no run
+    Tick(off, o);
+    for (int i = 0; i < 5; ++i) o.dead = true, Tick(off, o), o.dead = false, Tick(off, o);
+    CHECK(off.deaths == 0);
+}
+
+// MW2's soldier in third person: his model space (inches; x forward, y left) in the camera's view.
+static void WorldSoldierPlacement() {
+    const auto apply = [](const float m[12], const float v[3], float o[3]) {
+        for (int r = 0; r < 3; ++r) o[r] = m[r * 4] * v[0] + m[r * 4 + 1] * v[1] + m[r * 4 + 2] * v[2] + m[r * 4 + 3];
+    };
+    const auto close = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
+    float m[12], o[3];
+    const float pos[3] = {10, 20, 1.0f}, cam[3] = {10, 17, 1.5f}, rot[3] = {0, 0, 0};
+    worldsoldier::ModelToView(pos, 0.0f, 1.0f, cam, rot, m);
+    const float feet[3] = {0, 0, 0}, ahead[3] = {39.37f, 0, 0}, left[3] = {0, 39.37f, 0};
+    apply(m, feet, o);
+    CHECK(close(o[0], 0) && close(o[1], -1.5f * 39.37f) && close(o[2], 3 * 39.37f)); // 3 m ahead, under the eye
+    apply(m, ahead, o);
+    CHECK(close(o[2], 4 * 39.37f)); // facing away
+    apply(m, left, o);
+    CHECK(close(o[0], -39.37f)); // his left on the camera's left
+    const float cam2[3] = {13, 20, 1.5f}, rot2[3] = {0, 0, 90};
+    worldsoldier::ModelToView(pos, 90.0f, 1.0f, cam2, rot2, m); // facing west, the camera behind him
+    apply(m, ahead, o);
+    CHECK(close(o[2], 4 * 39.37f) && close(o[0], 0));
+    // Prone up a 20 degree slope: a point 1 m ahead of his feet rises with it.
+    worldsoldier::ModelToView(pos, 0.0f, 1.0f, cam, rot, m, 20.0f);
+    apply(m, ahead, o);
+    CHECK(close(o[1], (-1.5f + std::sin(20.0f * 0.01745329f)) * 39.37f));
+    // Lying across a slope rising to his left: his left side rises with it.
+    worldsoldier::ModelToView(pos, 0.0f, 1.0f, cam, rot, m, 0.0f, 20.0f);
+    apply(m, left, o);
+    CHECK(close(o[1], (-1.5f + std::sin(20.0f * 0.01745329f)) * 39.37f));
+}
+
+// GTA's sun for MW2's models: east in the morning, high and south at midday, west in the evening; into the view.
+static void SunLight() {
+    float d[3], v[3];
+    sunlight::Direction(7, 0, d);
+    CHECK(d[0] > 0.5f && d[2] > 0.0f); // the east, low
+    sunlight::Direction(13, 0, d);
+    CHECK(d[2] > 0.85f && d[1] < 0.0f); // high, from the south
+    sunlight::Direction(19, 30, d);
+    CHECK(d[0] < -0.5f && d[2] > 0.0f); // the west
+    sunlight::Direction(2, 0, d);
+    CHECK(d[2] > 0.0f); // the moon, above
+    const float east[3] = {1, 0, 0}, north[3] = {0, 1, 0};
+    const float facingNorth[3] = {0, 0, 0}, facingWest[3] = {0, 0, 90};
+    sunlight::ToView(east, facingNorth, v);
+    CHECK(std::fabs(v[0] - 1) < 1e-3f); // east on the right looking north
+    sunlight::ToView(north, facingNorth, v);
+    CHECK(std::fabs(v[2] - 1) < 1e-3f); // ahead
+    sunlight::ToView(north, facingWest, v);
+    CHECK(std::fabs(v[0] - 1) < 1e-3f); // north on the right looking west
+}
+
+// MW2's Blast Shield: 45 percent of an explosion's damage (perk_blastShield).
+static void BlastShield() {
+    CHECK(blastshield::Shielded(200, 100) == 155); // 100 taken -> 45
+    CHECK(blastshield::Shielded(200, 200) == 200);
+    CHECK(blastshield::Shielded(150, 160) == 160); // healed: as it is
+}
+
+static void LastStandRules() {
+    using namespace laststand;
+    State s;
+    Frame f;
+    f.perk = f.active = true;
+    f.health = 200, f.maxHealth = 200;
+    Action a = Tick(s, f); // armed: the reserve under the bar
+    CHECK(s.armed && a.setMax == 200 + kReserve && a.setHealth == 200 + kReserve && Reserve(s) == kReserve);
+    f.health = 120 + kReserve, f.maxHealth = 200 + kReserve;
+    a = Tick(s, f);
+    CHECK(a.setMax < 0 && a.setHealth < 0 && !s.down); // hurt, still up
+    f.health = 80 + kReserve, f.now = 1000; // the shot that would have killed
+    a = Tick(s, f);
+    CHECK(a.goDown && s.down && !s.armed && a.setMax == 200 && a.setHealth == kDownHealth && Reserve(s) == 0);
+    f.health = kDownHealth, f.maxHealth = 200, f.now = 1000 + kBleedOutMs - 1;
+    a = Tick(s, f);
+    CHECK(a.setHealth < 0 && s.down);
+    f.now = 1000 + kBleedOutMs;
+    a = Tick(s, f);
+    CHECK(a.setHealth == 0); // bled out
+    f.dead = true;
+    a = Tick(s, f);
+    CHECK(a.getUp && !s.down && !s.armed && a.setMax < 0);
+
+    // A blast past the bar: no last stand (MW2's: bullets and falls only).
+    State b;
+    Frame g;
+    g.perk = g.active = true, g.health = 200, g.maxHealth = 200;
+    Tick(b, g);
+    g.health = 60 + kReserve, g.maxHealth = 200 + kReserve, g.notShot = true;
+    a = Tick(b, g);
+    CHECK(a.setHealth == 0 && !a.goDown && a.setMax == 200);
+    // Dead while armed (past the whole reserve): the max goes back.
+    State c;
+    Frame h;
+    h.perk = h.active = true, h.health = 180, h.maxHealth = 200;
+    Tick(c, h);
+    h.dead = true;
+    a = Tick(c, h);
+    CHECK(a.setMax == 200 && !c.armed);
+    // CODV off (or the perk dropped): the reserve comes off, the health left kept.
+    State d;
+    Frame k;
+    k.perk = k.active = true, k.health = 150, k.maxHealth = 200;
+    Tick(d, k);
+    k.active = false, k.health = 150 + kReserve, k.maxHealth = 200 + kReserve;
+    a = Tick(d, k);
+    CHECK(a.setMax == 200 && a.setHealth == 150 && !d.armed);
+    // Down and CODV off: up again, no bleed-out.
+    State e;
+    Frame m;
+    m.perk = m.active = true, m.health = 200, m.maxHealth = 200;
+    Tick(e, m);
+    m.health = 90 + kReserve, m.maxHealth = 200 + kReserve;
+    Tick(e, m);
+    m.active = false;
+    a = Tick(e, m);
+    CHECK(a.getUp && !e.down && a.setHealth < 0);
+    // Final Stand (the deathstreak): down without the perk, no bleed-out, back up after 20 s with a new life's health.
+    {
+        State fs;
+        Frame ff;
+        ff.finalStand = true, ff.active = true, ff.health = 200, ff.maxHealth = 200, ff.now = 0;
+        Tick(fs, ff); // armed
+        ff.health = 120, ff.maxHealth = 350;
+        Action fa = Tick(fs, ff);
+        CHECK(fa.goDown && fa.final && fa.setHealth == kDownHealth);
+        ff.health = kDownHealth, ff.now = kBleedOutMs + 1;
+        CHECK(Tick(fs, ff).setHealth == -1); // no bleed-out
+        ff.now = kFinalStandMs;
+        fa = Tick(fs, ff);
+        CHECK(fa.getUp && fa.setHealth == 200 && !fs.down);
+    }
+}
+
 int main() {
+    ClassScreen();
+    PerkRules();
+    LastStandRules();
+    DeathstreakRules();
+    WorldSoldierPlacement();
+    SunLight();
+    BlastShield();
     ShieldRules();
     RadarBox();
     TacticalRules();

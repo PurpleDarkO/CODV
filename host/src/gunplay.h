@@ -49,6 +49,8 @@ struct Settings {
     // The melee's damage on people when the held weapon has its own (MW2's Riot Shield bash: its meleeDamage
     // times pedDamage, two to bring someone down as in MW2); 0: CODV's melee (the knife's).
     float meleeDamage = 0.0f;
+    // The melee's reach, metres (MW2's Commando: its lunge's); 0: CODV's.
+    float meleeRange = 0.0f;
 };
 
 class Driver {
@@ -104,7 +106,7 @@ private:
     void Fly(Ped player, DWORD now);
     void ClearMissiles();
     void LogAircraft(Ped player, const aim::Vec& cam, const aim::Vec& dir);
-    void Melee(Ped player, DWORD now, const Camera& camera, float damage);
+    void Melee(Ped player, DWORD now, const Camera& camera, float damage, float reach);
     void Crouch(Ped player, bool on);
     void TrackKill(DWORD now, const Settings& s);
     void ScanDeaths(Ped player, DWORD now, const Settings& s);

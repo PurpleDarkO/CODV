@@ -33,13 +33,38 @@ Mw2PrimaryAttach=0
 Mw2PrimaryAttach2=0
 Mw2SecondaryAttach=0
 Mw2SecondaryAttach2=0
+; Class1Name..Class5Name: your names for the custom classes (empty: MW2's "Custom Class N"); rename one with R or
+; the pad's X on MW2's list of classes.
+; Mw2Sniper / Mw2Launcher: the guns on keys 3 and 5 (menu gun indexes, picked on the Create a Class screen; -1 = one
+; rolled at random). Class2Mw2Sniper.. for the other classes.
+Mw2Sniper=-1
+Mw2Launcher=-1
+; Key 3's sniper rifle's attachments and camouflage (as the primary's).
+Mw2SniperAttach=0
+Mw2SniperAttach2=0
+SniperCamo=0
+; Deathstreak: what a run of deaths without a kill earns the next life, as MW2's. 0 = none, 1 = Copycat (4 deaths:
+; that life with your killer's gun), 2 = Painkiller (3: hits land a third as hard for 10 s), 3 = Martyrdom (4: a live
+; grenade dropped where you die), 4 = Final Stand (4: down without a weapon, back up after 20 s). Class2Deathstreak..
+; for the other classes.
+Deathstreak=0
+; Faction: MW2's soldier's faction (the class screen's FACTION row): 0 = Task Force 141, 1 = U.S. Army Rangers,
+; 2 = Navy SEALs, 3 = Militia, 4 = OpFor, 5 = Spetsnaz. His body follows the class's guns as MW2's does (SMG,
+; LMG, sniper rifle, Riot Shield; an assault rifle with a shotgun secondary wears the shotgun body).
+; Class2Faction..Class5Faction for the other classes.
+Faction=0
+; Camo: the primary's camouflage, picked on the Create a Class screen. 0 = none, 1 = Woodland, 2 = Desert, 3 = Arctic,
+; 4 = Digital, 5 = Urban, 6 = Red Tiger, 7 = Blue Tiger, 8 = Fall.
+Camo=0
 AmmoScale=3
 Frags=2
 ; Lethal: what G / RB throws, with MW2's animation and HUD icon (Frags is how many you carry).
 ; 0 = MW2's frag (hold to cook), 1 = Semtex (sticks to what it hits, a car or a person too, and goes off 2 s
 ; later), 2 = C4 (sticks where it lands; key 6 or a double tap of R sets them all off, from a vehicle too),
 ; 3 = Claymore (put down ahead of you; it goes off when a hostile walks into its lasers), 4 = throwing knife
-; (one hit kills whoever it strikes; it stays stuck there a while).
+; (one hit kills whoever it strikes; it stays stuck there a while), 5 = Tactical Insertion (G / RB sets a flare
+; down at your feet, one a life; the next life starts at it), 6 = Blast Shield (G / RB puts it on and off; on, explosions
+; do 45% of their damage, MW2's perk_blastShield).
 Lethal=0
 ; Tactical: MW2's special grenade on T, with its animation and HUD icon, two carried. 0 = none, 1 = flashbang
 ; (hostiles who see it cower, blinded; your screen goes white if you look at it), 2 = stun (shorter, greyer),
@@ -89,6 +114,9 @@ JuggernautCinematics=1
 ; Debug: runtime status at the top left, and the MW2 collision's ground under the
 ; player next to GTA's (they should agree). VerboseLog: state changes in CodVRuntime.log.
 Debug=0
+; DepthProbe=1 shows GTA's scene depth as the mod finds it over the top-right quarter of the screen (white near,
+; black far), and logs the depth targets GTA clears: a check for MW2's third person. Off by default.
+DepthProbe=0
 VerboseLog=0
 ; MenuChord: XInput button mask that opens the menu (0x0120 = Back + LB; 0 = keyboard only).
 MenuChord=0x0120
@@ -172,12 +200,25 @@ Mw2Hud=1
 ; KillsUav .. KillsNuke: your own kill count for each one, 1 to 50 (0: the counts above, spaced or MW2's).
 ; Scavenger: MW2's perk on every hostile kill: a magazine more for each gun and a frag (0: off).
 Scavenger=1
+; MW2's perks, one per tier, each with its Pro (0: none).
+; Perk1: 1 Marathon (unlimited sprint; Pro: faster climbing), 2 Sleight of Hand (half the reload; Pro: faster aiming),
+;        3 Scavenger (kills give ammo even with Scavenger=0; Pro: spawn with max ammo)
+; Perk2: 1 Lightweight (faster moving; Pro: aim sooner after a sprint), 2 Stopping Power (bullets +40%; Pro: +40% on
+;        vehicles), 3 Hardline (killstreaks one kill sooner), 4 Danger Close (your explosives +40%; Pro: killstreaks x2)
+; Perk3: 1 Commando (the knife reaches as far as MW2's lunge), 2 Steady Aim (tighter hip fire; Pro: longer breath),
+;        3 Last Stand (a shot that would kill drops you with your sidearm for 10 s; Pro: equipment still usable)
+Perk1=0
+Perk2=0
+Perk3=0
+; MW2's five custom classes, picked on the Create a Class screen: the keys above are Custom Class 1; classes 2..5
+; save the same keys after Class2..Class5 (Class2Mw2Primary, Class3Perk1...). Class is the one equipped (1..5).
+Class=1
 ; FallDamage: 0 none, 1 light (falls from 6 m hurt, 20 m kills), 2 MW2's (3.3 m hurts, 7.6 m kills).
 FallDamage=1
 ; Slide: crouch while sprinting slides (modern Call of Duty's, at MW2's speeds); jump out of it (0: off).
 Slide=1
 ; SprintSpeed: sprint speed over the run speed (MW2: 1.50). StaminaBar: the sprint meter under the weapon bar.
-SprintSpeed=1.65
+SprintSpeed=1.50
 StaminaBar=1
 ; KillCounter: hostile kills since the mode came on, this life's streak (towards the next killstreak) and
 ; deaths in MW2's score bar above the radar; "Round Over" with that life's kills after a death (0: off).
@@ -203,6 +244,23 @@ FlashlightKey=0x48
 ; FlashlightChord: the controller buttons that turn it on and off (XInput bits; 0x8020 = Back + Y, default;
 ; 0 = keyboard only).
 FlashlightChord=0x8020
+; ClassKey / ClassChord: open and close MW2's Create-a-Class screen while CODV is on: your guns and attachments,
+; lethal and tactical, and perks (0x42 = B, default; 0x4020 = Back + X, default; 0 = none).
+ClassKey=0x42
+; ClassPose: who poses with the gun on the Create a Class screen. 0 = nobody (MW2's backdrop), 1 = MW2's soldier
+; with MW2's gun (default), 2 = your GTA character with GTA's gun.
+ClassPose=1
+; ThirdPersonModel: who you see in MW2's third person. 1 = MW2's soldier (default): his body and head, MW2's
+; third-person animation and the class's gun in hand, hidden behind whatever GTA's scene puts in front of him.
+; 0 = your GTA character.
+ThirdPersonModel=1
+; ViewBob: how much the first-person view rises and falls with your steps and dips on a landing (1.0 = MW2's
+; own, 0 = none; default 0.35).
+ViewBob=0.35
+; SoldierShadow: MW2's soldier casts his own shadow in third person (1, the default; 0 none): his shape seen from
+; the sun, laid over whatever GTA shows behind him (slopes, steps, walls, roofs).
+SoldierShadow=1
+ClassChord=0x4020
 ; FlashlightBrightness: how bright the flashlight is, 1 to 12 (default 4).
 FlashlightBrightness=4
 ; GunOverRadar: the hands and gun over GTA's minimap. 0 = drawn over it, 1 = a faint ghost under it (default),

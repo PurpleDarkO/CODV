@@ -22,6 +22,19 @@
 #include "hud_render.h"
 #include "killstreak_feed.h"
 #include "lifecycle.h"
+#include "cac.h"
+#include "class_pose.h"
+#include "deathstreak.h"
+#include "world_soldier.h"
+#include "weapon_pickup.h"
+#include "tactical_insertion.h"
+#include "blast_shield.h"
+#include "perk_effects.h"
+#include "sun_light.h"
+#include "deathstreak_rules.h"
+#include "depth_probe.h"
+#include "last_stand.h"
+#include "perk_rules.h"
 #include "menu.h"
 #include "natives.h"
 #include "pad.h"
@@ -65,6 +78,8 @@ std::atomic<bool> g_menuToggle{false};
 std::atomic<bool> g_modeToggle{false};
 std::atomic<bool> g_flashlightPress{false};
 std::atomic<unsigned> g_flashlightKey{0x48}; // H: GTA's headlight key, unused on foot
+std::atomic<bool> g_classToggle{false};
+std::atomic<unsigned> g_classKey{0x42}; // B: the Create-a-Class screen (unused by GTA's story mode)
 std::atomic<unsigned> g_toggleKey{0x79}; // VK_F10
 std::atomic<unsigned> g_menuKey{0xBB};   // VK_OEM_PLUS: the = / + key (numpad + too)
 
@@ -96,12 +111,21 @@ std::wstring LogDir() {
     return dir;
 }
 
-// MW2's attachments in the runtime's order (CV_OPT_MW2_ATTACH_*), and their INI keys.
-const std::vector<std::string> kAttachmentNames = {
-    "None",          "Red Dot Sight",    "Holographic Sight", "ACOG Scope", "Thermal",    "Silencer", "FMJ",
-    "Extended Mags", "Heartbeat Sensor", "Grenade Launcher",  "Shotgun",    "Rapid Fire", "Grip",     "Akimbo",
-    "Tactical Knife"};
-constexpr const char* kAttachKeys[4] = {"Mw2PrimaryAttach", "Mw2PrimaryAttach2", "Mw2SecondaryAttach", "Mw2SecondaryAttach2"};
+// MW2's attachments (CV_OPT_MW2_ATTACH_*: 0 none, 1.. in the runtime's order) and their INI keys.
+constexpr int kAttachmentCount = 14;
+// Two per gun: the primary's, the secondary's, key 3's sniper rifle's.
+constexpr int kAttachSlots = 6;
+constexpr const char* kAttachKeys[kAttachSlots] = {"Mw2PrimaryAttach",   "Mw2PrimaryAttach2", "Mw2SecondaryAttach",
+                                                   "Mw2SecondaryAttach2", "Mw2SniperAttach",   "Mw2SniperAttach2"};
+CvOption AttachOption(int i) {
+    return i < 4 ? static_cast<CvOption>(CV_OPT_MW2_ATTACH_PRIMARY_1 + i) : static_cast<CvOption>(CV_OPT_MW2_ATTACH_SNIPER_1 + i - 4);
+}
+
+// MW2's perks, one per tier as MW2's create-a-class (CV_OPT_PERK1..3), each with its Pro: INI keys (the picks'
+// values are perk_rules.h's).
+constexpr const char* kPerkKeys[3] = {"Perk1", "Perk2", "Perk3"};
+// MW2's extended melee reach with Commando (EXTENDED_MELEE_TARGET_RANGE, 192 inches), metres.
+constexpr float kCommandoMeleeRange = 192.0f * 0.0254f;
 
 // Each reward's own kill count (CV_OPT_KS_KILLS_FIRST): its INI key and menu label, in the spaced counts' order.
 struct StreakKills {
@@ -153,6 +177,15 @@ struct Config {
     // CODV's flashlight (not MW2's): FlashlightKey (H; 0 none) turns it on and off under MW2, at
     // FlashlightBrightness.
     unsigned flashlightKey = 0x48;
+    // MW2's Create-a-Class screen: ClassKey (B) on the keyboard, ClassChord (Back + X) on a controller.
+    unsigned classKey = 0x42;
+    std::uint16_t classChord = 0x4020;
+    // Who poses on the Create-a-Class screen with the gun it is on (ClassPose): 0 nobody (MW2's backdrop alone),
+    // 1 MW2's soldier with MW2's gun (default) or 2 the GTA character with GTA's gun.
+    int classPose = 1;
+    // Who stands in the player's place in MW2's third person (ThirdPersonModel): 0 the GTA character, 1 MW2's
+    // soldier (the default: his body, his animation, the class's gun; hidden behind GTA's scene).
+    int thirdPersonModel = 1;
     float flashlightBrightness = 4.0f;
     // MW2's gun over GTA's radar (GunOverRadar): 0 drawn over it, 1 a faint ghost under it (the default),
     // 2 hidden under it.
@@ -173,8 +206,17 @@ struct Config {
     // MW2 (with the import): the menu's guns for the two slots (-1: mw2.json's loadout),
     // spare rounds times AmmoScale and Frags carried.
     int mw2Primary = -1, mw2Secondary = -1;
-    // MW2's attachments: primary 1, 2, secondary 1, 2 (0 none, 1.. kAttachmentNames).
-    int mw2Attach[4] = {0, 0, 0, 0};
+    // Keys 3 and 5's guns (Mw2Sniper, Mw2Launcher; -1: rolled at random).
+    int mw2Sniper = -1, mw2Launcher = -1;
+    // MW2's attachments: primary 1, 2, secondary 1, 2 (0 none, 1.. kAttachmentCount).
+    int mw2Attach[kAttachSlots] = {};
+    // The primary's camouflage (Camo; CV_OPT_CAMO: 0 none, 1..8 MW2's camoTable).
+    int camo = 0;
+    int sniperCamo = 0; // key 3's sniper rifle's (SniperCamo)
+    // The deathstreak (Deathstreak: deathstreak_rules.h's picks, 0 none).
+    int deathstreak = 0;
+    // MW2's soldier's faction (Faction, per class: cac::kFactionCount).
+    int faction = 0;
     // A random MW2 primary and secondary each time the mode is switched on (RandomLoadout).
     bool randomLoadout = true;
     // Weapon sets: three random guns behind each number key, new ones at each switch-on (WeaponSets).
@@ -205,9 +247,19 @@ struct Config {
     bool killstreaks = true;
     // MW2's Scavenger: hostile kills give a magazine more for every gun and a frag.
     bool scavenger = true;
+    // MW2's perks, one per tier (CV_OPT_PERK1..3; 0 none; perk_rules.h): Perk1 Marathon / Sleight of Hand /
+    // Scavenger, Perk2 Lightweight / Stopping Power / Hardline / Danger Close, Perk3 Commando / Steady Aim /
+    // Last Stand.
+    int perks[3] = {};
+    // MW2's five custom classes (Class: 1..5 equipped; the fields above are the equipped one's): class 1's
+    // keys are the ones above, classes 2..5 the same keys after "Class2".."Class5" (ClassSlotKey).
+    int classIndex = 0;
+    cac::Class classes[cac::kClasses];
+    // The player's names for them (Class1Name..Class5Name; empty: MW2's "Custom Class N"), renamed on MW2's list.
+    std::string classNames[cac::kClasses];
     int fallDamage = 1; // 0 none, 1 light, 2 MW2's
     int tracers = 1;    // MW2's tracers (Tracers): 0 off, 1 MW2's, 2 every shot
-    float sprintSpeed = 1.65f; // MW2 1.5
+    float sprintSpeed = 1.5f; // MW2 player_sprintSpeedScale
     bool staminaBar = true;
     bool scorebar = true; // the kill counter (session kills, streak, deaths) in MW2's score bar
     bool mw2Blood = true;     // MW2's blood on the screen as health drops (instead of CODV's flash)
@@ -242,6 +294,64 @@ struct Config {
     lifecycle::Settings life;
 };
 
+// Class `cls`'s INI key for `key` (class 1: the key itself; classes 2..5: "Class2Mw2Primary" ...).
+std::string ClassNameKey(int cls) { return "Class" + std::to_string(cls + 1) + "Name"; }
+std::string ClassSlotKey(int cls, const char* key) { return cls == 0 ? std::string(key) : "Class" + std::to_string(cls + 1) + key; }
+
+// A class as its INI keys have it (raw: -1 guns are the runtime's defaults), the defaults where unset.
+cac::Class ReadClass(const std::wstring& ini, int cls) {
+    const Config d{};
+    const auto get = [&](const char* key, int def, int lo, int hi) {
+        return std::clamp(static_cast<int>(util::IniFloat(ini, ClassSlotKey(cls, key), static_cast<float>(def))), lo, hi);
+    };
+    cac::Class k;
+    k.primary = get("Mw2Primary", -1, -1, 1 << 20);
+    k.secondary = get("Mw2Secondary", -1, -1, 1 << 20);
+    for (int i = 0; i < kAttachSlots; ++i) k.attach[i] = get(kAttachKeys[i], 0, 0, kAttachmentCount);
+    k.camo = get("Camo", 0, 0, cac::kCamos);
+    k.sniperCamo = get("SniperCamo", 0, 0, cac::kCamos);
+    k.lethal = get("Lethal", d.lethal, 0, equip::kBlastShield);
+    k.tactical = get("Tactical", d.tactical, 0, 3);
+    for (int i = 0; i < 3; ++i) k.perks[i] = get(kPerkKeys[i], d.perks[i], 0, perks::kPicks[i]);
+    k.deathstreak = get("Deathstreak", 0, 0, deathstreak::kPicks);
+    k.faction = get("Faction", 0, 0, cac::kFactionCount - 1);
+    k.sniper = get("Mw2Sniper", -1, -1, 255);
+    k.launcher = get("Mw2Launcher", -1, -1, 255);
+    return k;
+}
+
+// The equipped class's fields from / into a raw class.
+void PutClass(Config& c, const cac::Class& k) {
+    c.mw2Primary = k.primary;
+    c.mw2Secondary = k.secondary;
+    for (int i = 0; i < kAttachSlots; ++i) c.mw2Attach[i] = k.attach[i];
+    c.camo = k.camo;
+    c.sniperCamo = k.sniperCamo;
+    c.lethal = k.lethal;
+    c.tactical = k.tactical;
+    for (int i = 0; i < 3; ++i) c.perks[i] = k.perks[i];
+    c.deathstreak = k.deathstreak;
+    c.faction = k.faction;
+    c.mw2Sniper = k.sniper;
+    c.mw2Launcher = k.launcher;
+}
+cac::Class RawClass(const Config& c) {
+    cac::Class k;
+    k.primary = c.mw2Primary;
+    k.secondary = c.mw2Secondary;
+    for (int i = 0; i < kAttachSlots; ++i) k.attach[i] = c.mw2Attach[i];
+    k.camo = c.camo;
+    k.sniperCamo = c.sniperCamo;
+    k.lethal = c.lethal;
+    k.tactical = c.tactical;
+    for (int i = 0; i < 3; ++i) k.perks[i] = c.perks[i];
+    k.deathstreak = c.deathstreak;
+    k.faction = c.faction;
+    k.sniper = c.mw2Sniper;
+    k.launcher = c.mw2Launcher;
+    return k;
+}
+
 Config LoadConfig() {
     Config c;
     const std::wstring& ini = g_ini;
@@ -249,6 +359,8 @@ Config LoadConfig() {
     c.enabled = c.startEnabled;
     c.loadRuntime = util::IniFlag(ini, "Runtime", c.loadRuntime);
     c.debug = util::IniFlag(ini, "Debug", c.debug);
+    // GTA's scene depth, found and shown over the top-right quarter (depth_probe.h; a check for MW2's third person).
+    depthprobe::g_enabled = util::IniFlag(ini, "DepthProbe", false);
     c.liveCollision = util::IniFlag(ini, "LiveCollision", c.liveCollision);
     c.mw2Movement = util::IniFlag(ini, "MW2Movement", c.mw2Movement);
     c.mw2.input.mouseSensitivity = std::clamp(util::IniFloat(ini, "MouseSensitivity", c.mw2.input.mouseSensitivity), 0.05f, 10.0f);
@@ -283,6 +395,9 @@ Config LoadConfig() {
     c.leanReach = c.leanReach < 0.1f ? 0.0f : std::min(c.leanReach, 0.6f);
     c.mw2.fov = std::clamp(util::IniFloat(ini, "Fov", c.mw2.fov), 50.0f, 100.0f);
     c.mw2.showBody = util::IniFlag(ini, "ShowBody", c.mw2.showBody);
+    c.mw2.viewBob = std::clamp(util::IniFloat(ini, "ViewBob", c.mw2.viewBob), 0.0f, 1.0f);
+    c.mw2.ownShadow = util::IniFlag(ini, "SoldierShadow", c.mw2.ownShadow);
+    worldsoldier::g_ownShadow = c.mw2.ownShadow;
     c.viewmodel = util::IniFlag(ini, "Viewmodel", c.viewmodel);
     c.viewmodelLight = std::clamp(static_cast<int>(util::IniFloat(ini, "ViewmodelLight", static_cast<float>(c.viewmodelLight))), 0, 2);
     c.muzzleFlash = util::IniFlag(ini, "MuzzleFlash", c.muzzleFlash);
@@ -322,9 +437,8 @@ Config LoadConfig() {
     c.recoil = std::clamp(util::IniFloat(ini, "RecoilScale", 1.0f), 0.25f, 2.0f);
     c.mw2Primary = static_cast<int>(util::IniFloat(ini, "Mw2Primary", -1.0f));
     c.mw2Secondary = static_cast<int>(util::IniFloat(ini, "Mw2Secondary", -1.0f));
-    for (int i = 0; i < 4; ++i)
-        c.mw2Attach[i] = std::clamp(static_cast<int>(util::IniFloat(ini, kAttachKeys[i], 0.0f)), 0,
-                                    static_cast<int>(kAttachmentNames.size()) - 1);
+    for (int i = 0; i < kAttachSlots; ++i)
+        c.mw2Attach[i] = std::clamp(static_cast<int>(util::IniFloat(ini, kAttachKeys[i], 0.0f)), 0, kAttachmentCount);
     c.randomLoadout = util::IniFlag(ini, "RandomLoadout", c.randomLoadout);
     c.weaponSets = util::IniFlag(ini, "WeaponSets", c.weaponSets);
     c.ownMissiles = util::IniFlag(ini, "Mw2Missiles", c.ownMissiles);
@@ -336,7 +450,8 @@ Config LoadConfig() {
     c.sprintTime = std::clamp(util::IniFloat(ini, "SprintTime", c.sprintTime), 1.0f, 16.0f);
     c.sprintRecharge = std::clamp(util::IniFloat(ini, "SprintRecharge", c.sprintRecharge), 1.0f, 4.0f);
     c.frags = std::clamp(static_cast<int>(util::IniFloat(ini, "Frags", static_cast<float>(c.frags))), 0, 20);
-    c.lethal = std::clamp(static_cast<int>(util::IniFloat(ini, "Lethal", static_cast<float>(c.lethal))), 0, 4);
+    c.lethal = std::clamp(static_cast<int>(util::IniFloat(ini, "Lethal", static_cast<float>(c.lethal))), 0,
+                          static_cast<int>(equip::kBlastShield));
     c.tactical = std::clamp(static_cast<int>(util::IniFloat(ini, "Tactical", static_cast<float>(c.tactical))), 0, 3);
 #if CODV_EXPERIMENTAL
     c.gameMode = experimental::ReadGameMode(ini);
@@ -347,6 +462,14 @@ Config LoadConfig() {
     c.nukeInMissions = util::IniFlag(ini, "NukeInMissions", c.nukeInMissions);
     c.gunshipAircraft = util::IniFlag(ini, "GunshipAircraft", c.gunshipAircraft);
     c.scavenger = util::IniFlag(ini, "Scavenger", c.scavenger);
+    for (int i = 0; i < 3; ++i)
+        c.perks[i] = std::clamp(static_cast<int>(util::IniFloat(ini, kPerkKeys[i], static_cast<float>(c.perks[i]))), 0,
+                                perks::kPicks[i]);
+    // The five classes; the equipped one becomes the fields above.
+    for (int k = 0; k < cac::kClasses; ++k) c.classes[k] = ReadClass(ini, k);
+    c.classIndex = std::clamp(static_cast<int>(util::IniFloat(ini, "Class", 1.0f)) - 1, 0, cac::kClasses - 1);
+    PutClass(c, c.classes[c.classIndex]);
+    for (int k = 0; k < cac::kClasses; ++k) c.classNames[k] = util::IniString(ini, L"CodV", ClassNameKey(k)).substr(0, 31);
     c.allKillstreaks = util::IniFlag(ini, "AllKillstreaks", c.allKillstreaks);
     c.spacedKillstreaks = util::IniFlag(ini, "SpacedKillstreaks", c.spacedKillstreaks);
     c.keepKillstreaks = util::IniFlag(ini, "KeepKillstreaksOnDeath", c.keepKillstreaks);
@@ -364,6 +487,14 @@ Config LoadConfig() {
     if (!chord.empty()) c.menuChord = static_cast<std::uint16_t>(std::strtoul(chord.c_str(), nullptr, 0));
     const std::string toggle = util::IniString(ini, L"CodV", "ToggleChord");
     if (!toggle.empty()) c.toggleChord = static_cast<std::uint16_t>(std::strtoul(toggle.c_str(), nullptr, 0));
+    const std::string classKey = util::IniString(ini, L"CodV", "ClassKey");
+    if (!classKey.empty()) c.classKey = static_cast<unsigned>(std::strtoul(classKey.c_str(), nullptr, 0));
+    const std::string classChord = util::IniString(ini, L"CodV", "ClassChord");
+    if (!classChord.empty()) c.classChord = static_cast<std::uint16_t>(std::strtoul(classChord.c_str(), nullptr, 0));
+    c.classPose = std::clamp(static_cast<int>(util::IniFloat(ini, "ClassPose", static_cast<float>(c.classPose))), 0, 2);
+    c.thirdPersonModel = util::IniFlag(ini, "ThirdPersonModel", true) ? 1 : 0;
+    depthprobe::g_showDepth = depthprobe::g_enabled;
+    depthprobe::g_enabled = depthprobe::g_enabled || c.thirdPersonModel != 0;
     const std::string lightChord = util::IniString(ini, L"CodV", "FlashlightChord");
     if (!lightChord.empty()) c.flashlightChord = static_cast<std::uint16_t>(std::strtoul(lightChord.c_str(), nullptr, 0));
     const std::string mkey = util::IniString(ini, L"CodV", "MenuKey");
@@ -383,6 +514,7 @@ void Keyboard(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDownBefore, BOOL isUpNo
         g_menuToggle = true; // MenuKey (default +, numpad + too)
     if (pressed && key != 0 && key == g_toggleKey.load()) g_modeToggle = true;
     if (pressed && key != 0 && key == g_flashlightKey.load()) g_flashlightPress = true;
+    if (pressed && key != 0 && key == g_classKey.load()) g_classToggle = true;
     menu::OnKey(key, pressed);
 }
 
@@ -403,6 +535,12 @@ const std::vector<std::string> kRewardNames = {"Off",
                                                "Chopper Gunner (11 / 26)",
                                                "Tactical Nuke (25 / 35)"};
 
+// Bling: the primary's and the secondary's second attachments only with it (_class.gsc giveLoadout).
+int BlingAttach(const Config& c, int slot) {
+    const bool second = slot == 1 || slot == 3;
+    return second && !perks::SecondAttachment(c.perks) ? 0 : c.mw2Attach[slot];
+}
+
 // New random guns at each switch-on: RandomLoadout, and always with weapon sets.
 bool RandomGuns(const Config& c) { return c.randomLoadout || c.weaponSets; }
 // The guns and attachments picked in the menu hold unless RandomLoadout is on (with weapon sets they lead keys
@@ -412,9 +550,10 @@ void ApplyChosenGuns(const Config& c) {
     if (!ChosenGuns(c)) return;
     if (c.mw2Primary >= 0) g_runtime.SetOption(CV_OPT_MW2_PRIMARY, static_cast<float>(c.mw2Primary));
     if (c.mw2Secondary >= 0) g_runtime.SetOption(CV_OPT_MW2_SECONDARY, static_cast<float>(c.mw2Secondary));
+    if (c.mw2Sniper >= 0) g_runtime.SetOption(CV_OPT_MW2_SNIPER, static_cast<float>(c.mw2Sniper));
+    if (c.mw2Launcher >= 0) g_runtime.SetOption(CV_OPT_MW2_LAUNCHER, static_cast<float>(c.mw2Launcher));
     // The attachments after the guns (each dresses the gun in its slot).
-    for (int i = 0; i < 4; ++i)
-        g_runtime.SetOption(static_cast<CvOption>(CV_OPT_MW2_ATTACH_PRIMARY_1 + i), static_cast<float>(c.mw2Attach[i]));
+    for (int i = 0; i < kAttachSlots; ++i) g_runtime.SetOption(AttachOption(i), static_cast<float>(BlingAttach(c, i)));
 }
 // New random guns now (weapon sets, RandomLoadout), the menu's picks back on top of them.
 void Randomize(const Config& c) {
@@ -427,21 +566,36 @@ bool Streaks(const Config& c) {
     return c.killstreaks && c.playMode == 0;
 }
 
+// The custom classes' names, to the runtime (MW2's list and the class's title).
+void SendClassNames(const Config& c) {
+    char names[cac::kClasses * 32]{};
+    for (int k = 0; k < cac::kClasses; ++k) std::strncpy(names + k * 32, c.classNames[k].c_str(), 31);
+    g_runtime.ClassNames(names);
+}
+
 void ApplyOptions(const Config& c) {
+    SendClassNames(c);
     g_runtime.SetOption(CV_OPT_ENABLED, c.enabled ? 1.0f : 0.0f);
     g_runtime.SetOption(CV_OPT_QUICK_JUMP, c.quickJump ? 1.0f : 0.0f);
     g_runtime.SetOption(CV_OPT_REGEN, c.regen ? 1.0f : 0.0f);
     g_runtime.SetOption(CV_OPT_RECOIL_SCALE, c.recoil);
     g_runtime.SetOption(CV_OPT_VERBOSE, c.verbose ? 1.0f : 0.0f);
     g_runtime.SetOption(CV_OPT_AMMO_SCALE, c.ammoScale);
-    g_runtime.SetOption(CV_OPT_LETHAL, static_cast<float>(c.lethal)); // before the count: it is what is carried
-    g_runtime.SetOption(CV_OPT_FRAGS, static_cast<float>(c.frags));
+    // The Tactical Insertion and the Blast Shield are the host's: no grenade on the frag button with them.
+    const bool insertion = equip::HostEquipment(c.lethal);
+    g_runtime.SetOption(CV_OPT_LETHAL, insertion ? 0.0f : static_cast<float>(c.lethal)); // before the count
+    g_runtime.SetOption(CV_OPT_FRAGS, insertion ? 0.0f : static_cast<float>(c.frags));
     g_runtime.SetOption(CV_OPT_TACTICAL, static_cast<float>(c.tactical));
     g_runtime.SetOption(CV_OPT_JUMP_HEIGHT, c.jumpHeight);
     g_runtime.SetOption(CV_OPT_SPRINT_TIME, c.sprintTime);
     g_runtime.SetOption(CV_OPT_SPRINT_RECHARGE, c.sprintRecharge);
     g_runtime.SetOption(CV_OPT_KILLSTREAKS, Streaks(c) ? 1.0f : 0.0f);
-    g_runtime.SetOption(CV_OPT_SCAVENGER, c.scavenger ? 1.0f : 0.0f);
+    for (int i = 0; i < 3; ++i) perks::g_picks[i] = c.perks[i];
+    g_runtime.SetOption(CV_OPT_SCAVENGER, perks::Scavenger(perks::g_picks, c.scavenger) ? 1.0f : 0.0f);
+    for (int i = 0; i < 3; ++i) g_runtime.SetOption(static_cast<CvOption>(CV_OPT_PERK1 + i), static_cast<float>(c.perks[i]));
+    g_runtime.SetOption(CV_OPT_CAMO, static_cast<float>(c.camo));
+    g_runtime.SetOption(CV_OPT_SOLDIER_FACTION, static_cast<float>(c.faction));
+    g_runtime.SetOption(CV_OPT_CAMO_SNIPER, static_cast<float>(c.sniperCamo));
     g_runtime.SetOption(CV_OPT_KS_KEEP_ON_DEATH, c.keepKillstreaks ? 1.0f : 0.0f);
     g_runtime.SetOption(CV_OPT_KS_ALL, c.allKillstreaks ? 1.0f : 0.0f);
     g_runtime.SetOption(CV_OPT_KS_SPACED, c.spacedKillstreaks ? 1.0f : 0.0f);
@@ -595,9 +749,12 @@ const Description kDescriptions[] = {
     {"Mw2Blood", "MW2 blood", "MW2's blood on the screen as your health drops."},
     {"ViewmodelLight", "Gun lighting", "Hands and gun: fixed daylight, GTA's time of day, or the light around you."},
     {"MuzzleFlash", "Muzzle flash", "MW2's muzzle flash on every shot, lighting up what is around you."},
+    {"ViewBob", "View bob", "How much the first-person view rises and falls with your steps and dips on a landing (1.0: MW2's own, 0: none)."},
     {"MuzzleFlashStrength", "Muzzle flash strength", "How bright the muzzle flash and its light are (1.0: MW2's own)."},
     {"ShellEject", "Shell casings", "MW2's brass flying out of the gun on every shot."},
     {"FlashlightBrightness", "Flashlight brightness", "How bright the flashlight is (H or Back + Y turns it on and off; FlashlightKey and FlashlightChord in the INI)."},
+    {"ThirdPersonModel", "Third person model", "Who you see in MW2's third person: MW2's soldier with the class's gun, or your GTA character."},
+    {"ClassPose", "Class screen pose", "Who poses with your gun on the Create a Class screen: MW2's soldier with MW2's gun, your GTA character, or nobody."},
     {"GunOverRadar", "Gun over radar", "Hands and gun over GTA's minimap: drawn over it, a faint ghost under it, or hidden."},
     {"MinimapFollowsView", "Minimap follows view", "Under MW2 the minimap turns with where you look, like MW2's radar. Off: GTA's own."},
     {"KillFeedback", "Kill points", "The yellow +100 and splashes like Headshot!"},
@@ -636,6 +793,243 @@ void Describe(menu::Model& m) {
     }
 }
 
+// MW2's Create-a-Class screen (ClassKey / ClassChord), drawn by the runtime in MW2's own look; cac.h has its
+// popups. The class is the INI's guns, attachments, equipment and perks: each change saves its key and applies
+// at once, as the settings menu's rows do.
+cac::Catalog ClassCatalog(const std::vector<CvWeaponInfo>& mw2Guns) {
+    cac::Catalog cat;
+    for (std::uint32_t i = 0; i < mw2Guns.size(); ++i) cat.gunGroups.push_back(g_runtime.Mw2GunGroup(i));
+    cat.takes = [](int gun) { return g_runtime.Mw2GunAttachments(static_cast<std::uint32_t>(gun)); };
+    cat.camos = [](int gun) { return g_runtime.Mw2GunCamos(static_cast<std::uint32_t>(gun)); };
+    cat.attachments = kAttachmentCount;
+    // MW2's popups' order: the frag, the Semtex, the throwing knife, the Claymore, the C4; the flash, the stun,
+    // the smoke (CODV's "none" after them); each tier's perks as MW2's popups have them, then none.
+    // MW2's equipment popup order (_class.gsc's list): frag, Semtex, throwing knife, Tactical Insertion, Blast
+    // Shield, Claymore, C4.
+    cat.lethals = {equip::kFrag,          equip::kSemtex,   equip::kThrowingKnife, equip::kTacticalInsertion,
+                   equip::kBlastShield,   equip::kClaymore, equip::kC4};
+    cat.specials = {tactical::kFlash, tactical::kStun, tactical::kSmoke, tactical::kNone};
+    // MW2's popups' order (_class.gsc isValidPerk1..3).
+    cat.perks[0] = {perks::kMarathon, perks::kSleightOfHand, perks::kScavenger, perks::kBling, perks::kOneManArmy, 0};
+    cat.perks[1] = {perks::kStoppingPower, perks::kLightweight, perks::kHardline, perks::kColdBlooded, perks::kDangerClose, 0};
+    cat.perks[2] = {perks::kCommando,  perks::kSteadyAim, perks::kScrambler, perks::kNinja,
+                    perks::kSitRep,    perks::kLastStand, 0};
+    cat.deathstreaks = {deathstreak::kNone, deathstreak::kCopycat, deathstreak::kPainkiller, deathstreak::kMartyrdom,
+                        deathstreak::kFinalStand};
+    return cat;
+}
+
+// A raw class as it plays (the guns the runtime starts with when the INI names none).
+cac::Class Resolve(cac::Class k, const std::vector<CvWeaponInfo>& mw2Guns) {
+    if (k.primary < 0) k.primary = IndexOf(mw2Guns, "m4_mp", 0);
+    if (k.secondary < 0) k.secondary = IndexOf(mw2Guns, "usp_mp", 0);
+    if (k.sniper < 0) k.sniper = IndexOf(mw2Guns, "cheytac_mp", -1);
+    if (k.launcher < 0) k.launcher = IndexOf(mw2Guns, "rpg_mp", -1);
+    return k;
+}
+
+// The equipped class as it plays.
+cac::Class ClassOf(const Config& c, const std::vector<CvWeaponInfo>& mw2Guns) { return Resolve(RawClass(c), mw2Guns); }
+
+// What changed from `was` to `now`: into the config, the INI and the runtime.
+void ApplyClass(Config& c, const cac::Class& was, const cac::Class& now,
+                const std::function<void(const std::string&, const std::string&)>& save) {
+    // The equipped class's keys (class 1: the plain ones).
+    const auto put = [&save, &c](const char* key, int v) { save(ClassSlotKey(c.classIndex, key), std::to_string(v)); };
+    bool guns = false, options = false;
+    if (now.primary != was.primary) {
+        c.mw2Primary = now.primary;
+        put("Mw2Primary", now.primary);
+        g_runtime.SetOption(CV_OPT_MW2_PRIMARY, static_cast<float>(now.primary));
+        guns = true;
+    }
+    if (now.secondary != was.secondary) {
+        c.mw2Secondary = now.secondary;
+        put("Mw2Secondary", now.secondary);
+        g_runtime.SetOption(CV_OPT_MW2_SECONDARY, static_cast<float>(now.secondary));
+        guns = true;
+    }
+    // Keys 3 and 5.
+    const auto keyGun = [&](int nowGun, int wasGun, const char* key, CvOption opt, int& field) {
+        if (nowGun == wasGun) return;
+        field = nowGun;
+        put(key, nowGun);
+        if (nowGun >= 0) g_runtime.SetOption(opt, static_cast<float>(nowGun));
+        guns = true;
+    };
+    keyGun(now.sniper, was.sniper, "Mw2Sniper", CV_OPT_MW2_SNIPER, c.mw2Sniper);
+    keyGun(now.launcher, was.launcher, "Mw2Launcher", CV_OPT_MW2_LAUNCHER, c.mw2Launcher);
+    // The attachments after the guns (each dresses the gun in its slot); random guns bring their own.
+    for (int i = 0; i < kAttachSlots; ++i) {
+        if (now.attach[i] == was.attach[i]) continue;
+        c.mw2Attach[i] = now.attach[i];
+        put(kAttachKeys[i], now.attach[i]);
+        // A pick in the menu dresses its gun even with random guns (they keep their own until then).
+        g_runtime.SetOption(AttachOption(i), static_cast<float>(BlingAttach(c, i)));
+        guns = true;
+    }
+    if (now.sniperCamo != was.sniperCamo) {
+        c.sniperCamo = now.sniperCamo;
+        put("SniperCamo", now.sniperCamo);
+        g_runtime.SetOption(CV_OPT_CAMO_SNIPER, static_cast<float>(now.sniperCamo));
+    }
+    if (now.camo != was.camo) {
+        c.camo = now.camo;
+        put("Camo", now.camo);
+        g_runtime.SetOption(CV_OPT_CAMO, static_cast<float>(now.camo));
+    }
+    if (now.lethal != was.lethal) c.lethal = now.lethal, put("Lethal", now.lethal), options = true;
+    if (now.tactical != was.tactical) c.tactical = now.tactical, put("Tactical", now.tactical), options = true;
+    for (int i = 0; i < 3; ++i)
+        if (now.perks[i] != was.perks[i]) c.perks[i] = now.perks[i], put(kPerkKeys[i], now.perks[i]), options = true;
+    if (now.deathstreak != was.deathstreak) c.deathstreak = now.deathstreak, put("Deathstreak", now.deathstreak);
+    if (now.faction != was.faction) {
+        c.faction = now.faction;
+        put("Faction", now.faction);
+        g_runtime.SetOption(CV_OPT_SOLDIER_FACTION, static_cast<float>(now.faction));
+    }
+    // Bling picked or dropped: the second attachments come or go with it.
+    if (now.perks[0] != was.perks[0] && ChosenGuns(c)) {
+        for (int i = 0; i < kAttachSlots; ++i) g_runtime.SetOption(AttachOption(i), static_cast<float>(BlingAttach(c, i)));
+        guns = true;
+    }
+    c.classes[c.classIndex] = RawClass(c);
+    if (options) ApplyOptions(c);
+    if (guns) vmfeed::Prewarm(g_runtime);
+}
+
+// Class `cls` equipped (picked on MW2's list): its guns, attachments, equipment and perks into play.
+void EquipClass(Config& c, int cls, const std::vector<CvWeaponInfo>& mw2Guns,
+                const std::function<void(const std::string&, const std::string&)>& save) {
+    cls = std::clamp(cls, 0, cac::kClasses - 1);
+    if (cls == c.classIndex) return;
+    const cac::Class was = ClassOf(c, mw2Guns);
+    c.classes[c.classIndex] = RawClass(c);
+    c.classIndex = cls;
+    save("Class", std::to_string(cls + 1));
+    PutClass(c, c.classes[cls]);
+    ApplyClass(c, was, ClassOf(c, mw2Guns), save);
+}
+
+// The screen this frame, to the runtime (MW2's look over all of it); false when the runtime cannot draw it.
+// The gun the pose holds: the one under the cursor in a gun popup, else the slot's (the secondary's on the
+// secondary, the primary's elsewhere).
+int PoseGun(const cac::Screen& s, const cac::Class& k) {
+    const cac::Level* l = s.Top();
+    if (l && l->kind == cac::kWeapons && !l->items.empty())
+        return l->items[static_cast<std::size_t>(std::clamp(l->cursor, 0, static_cast<int>(l->items.size()) - 1))];
+    return !s.list && s.slot == cac::kSecondary ? k.secondary : k.primary;
+}
+
+// Weapon sets: which of each key's three guns the class menu edits, per slot (0 primary, 1 secondary, 2 key 3,
+// 3 key 5; 0 the key's first, the class's own and saved), and the line naming them (empty: one gun per key).
+int g_setPos[4] = {0, 0, 0, 0};
+// The class's own primary and secondary while a weapon set's other gun is shown (-1: the shown ones).
+int g_skinGuns[2] = {-1, -1};
+std::string g_setLine;
+
+// The menu slot's key (0 primary, 1 secondary, 2 key 3, 3 key 5); -1 for a row without a gun.
+int GunSlot(int row) {
+    return row == cac::kPrimary ? 0 : row == cac::kSecondary ? 1 : row == cac::kSniper ? 2 : row == cac::kLauncher ? 3 : -1;
+}
+
+// The class as the menu edits it: each key's gun at its place (g_setPos), as the runtime carries it (random
+// guns and weapon sets: the guns in hand, not the class's saved ones).
+cac::Class SetClass(const Config& c, const std::vector<CvWeaponInfo>& mw2Guns) {
+    cac::Class k = ClassOf(c, mw2Guns);
+    const auto take = [&](int slot, int& gun, int* attach) {
+        const std::uint32_t v = g_runtime.Mw2SetGun(static_cast<std::uint32_t>(slot), static_cast<std::uint32_t>(g_setPos[slot]));
+        if ((v & 0xffff) == 0) return;
+        gun = static_cast<int>(v & 0xffff) - 1;
+        if (attach) attach[0] = static_cast<int>(v >> 16 & 0xff), attach[1] = static_cast<int>(v >> 24 & 0xff);
+    };
+    take(0, k.primary, &k.attach[0]);
+    take(1, k.secondary, &k.attach[2]);
+    take(2, k.sniper, &k.attach[4]);
+    take(3, k.launcher, nullptr);
+    return k;
+}
+
+// The row's key and which of its guns the menu edits, short enough for the left column ("" off the gun rows
+// or with one gun behind the key).
+std::string SetLine(int row) {
+    const int slot = GunSlot(row);
+    if (slot < 0) return {};
+    int count = 0;
+    for (int p = 0; p < 3; ++p)
+        if ((g_runtime.Mw2SetGun(static_cast<std::uint32_t>(slot), static_cast<std::uint32_t>(p)) & 0xffff) != 0) ++count;
+    if (count < 2) return {};
+    const int key = slot < 2 ? slot + 1 : slot == 2 ? 3 : 5;
+    return "Q < KEY " + std::to_string(key) + " - GUN " + std::to_string(g_setPos[slot] + 1) + " / " +
+           std::to_string(count) + " > E";
+}
+
+// The guns and attachments of `now` against `was` to the runtime only, for the slots edited at a second or
+// third place (for this session, never the class's saved guns).
+void SendSetGuns(const Config& c, const cac::Class& was, const cac::Class& now) {
+    const auto gun = [](int slot, int w, int n, CvOption opt) {
+        if (g_setPos[slot] > 0 && n != w && n >= 0) g_runtime.SetOption(opt, static_cast<float>(n));
+    };
+    gun(0, was.primary, now.primary, CV_OPT_MW2_PRIMARY);
+    gun(1, was.secondary, now.secondary, CV_OPT_MW2_SECONDARY);
+    gun(2, was.sniper, now.sniper, CV_OPT_MW2_SNIPER);
+    gun(3, was.launcher, now.launcher, CV_OPT_MW2_LAUNCHER);
+    for (int i = 0; i < kAttachSlots; ++i) {
+        if (g_setPos[i / 2] == 0 || now.attach[i] == was.attach[i]) continue;
+        const bool second = i == 1 || i == 3;
+        const int v = second && !perks::SecondAttachment(c.perks) ? 0 : now.attach[i];
+        g_runtime.SetOption(AttachOption(i), static_cast<float>(v));
+    }
+}
+
+// The class's own part of `now` (every slot at its first place, and the rest of the class) onto the class.
+cac::Class ClassPart(const cac::Class& base, const cac::Class& now) {
+    cac::Class k = now;
+    if (g_setPos[0] > 0) k.primary = base.primary, k.attach[0] = base.attach[0], k.attach[1] = base.attach[1], k.camo = base.camo;
+    if (g_setPos[1] > 0) k.secondary = base.secondary, k.attach[2] = base.attach[2], k.attach[3] = base.attach[3];
+    if (g_setPos[2] > 0)
+        k.sniper = base.sniper, k.attach[4] = base.attach[4], k.attach[5] = base.attach[5], k.sniperCamo = base.sniperCamo;
+    if (g_setPos[3] > 0) k.launcher = base.launcher;
+    return k;
+}
+
+bool SendClassScreen(const cac::Screen& s, const cac::Class& k, int cls, std::uint32_t pose) {
+    CvClassScreen sc{};
+    sc.size = sizeof(sc);
+    sc.pose = pose;
+    // MW2's soldier where the player stands, in front of the pose's camera.
+    if (pose == CV_CLASS_POSE_SOLDIER) classpose::SoldierPlace(Call<Ped>(gta::PLAYER_PED_ID), sc.soldier_place, sc.soldier_fov_y);
+    sc.slot = static_cast<std::uint32_t>(s.list ? s.cls : s.slot);
+    sc.class_index = static_cast<std::uint32_t>(cls);
+    sc.list = s.list ? 1u : 0u;
+    sc.primary = k.primary;
+    sc.secondary = k.secondary;
+    for (int i = 0; i < 4; ++i) sc.attachments[i] = k.attach[i];
+    sc.sniper_attachments[0] = k.attach[4], sc.sniper_attachments[1] = k.attach[5];
+    sc.sniper_camo = static_cast<std::uint32_t>(k.sniperCamo);
+    sc.faction = static_cast<std::uint32_t>(k.faction);
+    sc.set_edit = g_setLine.empty() ? 0u : 1u;
+    sc.skin_guns = static_cast<std::uint32_t>(g_skinGuns[0] + 1) & 0xffffu | static_cast<std::uint32_t>(g_skinGuns[1] + 1) << 16;
+    std::strncpy(sc.set_line, g_setLine.c_str(), sizeof(sc.set_line) - 1);
+    sc.lethal = k.lethal;
+    sc.tactical = k.tactical;
+    for (int i = 0; i < 3; ++i) sc.perks[i] = k.perks[i];
+    sc.camo = static_cast<std::uint32_t>(k.camo) | static_cast<std::uint32_t>(k.deathstreak) << 8 |
+              static_cast<std::uint32_t>(std::clamp(k.sniper + 1, 0, 255)) << 16 |
+              static_cast<std::uint32_t>(std::clamp(k.launcher + 1, 0, 255)) << 24;
+    if (const cac::Level* l = s.Top()) {
+        sc.popup = l->kind;
+        sc.popup_arg = l->arg;
+        sc.popup_count = static_cast<std::uint32_t>(std::min<std::size_t>(l->items.size(), CV_CLASS_POPUP_MAX));
+        sc.popup_cursor = static_cast<std::uint32_t>(std::max(l->cursor, 0));
+        for (std::uint32_t i = 0; i < sc.popup_count; ++i) {
+            sc.popup_items[i] = l->items[i];
+            sc.popup_flags[i] = l->flags[i];
+        }
+    }
+    return g_runtime.ClassScreen(&sc);
+}
+
 menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const CvRules& rules,
                       const std::vector<CvWeaponInfo>& mw2Guns) {
     menu::Model m;
@@ -660,11 +1054,8 @@ menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const
 #endif
     items.push_back(menu::Section("Weapons"));
     if (!mw2Guns.empty()) {
-        // MW2's weapons (the import): any base gun in either slot, the spare rounds, the frags.
-        std::vector<std::string> mw2Names;
-        for (const auto& w : mw2Guns) mw2Names.emplace_back(w.label);
-        const int p = c.mw2Primary >= 0 ? c.mw2Primary : IndexOf(mw2Guns, "m4_mp", 0);
-        const int s = c.mw2Secondary >= 0 ? c.mw2Secondary : IndexOf(mw2Guns, "usp_mp", 0);
+        // MW2's weapons (the import): how they come (random, sets), the spare rounds, the frags. The class
+        // itself (guns, attachments, grenades, perks) is on the Create-a-Class screen (cac.h).
         items.push_back(menu::Flag("Random guns at each switch-on", "RandomLoadout", c.randomLoadout, [&c](float v) {
             c.randomLoadout = v != 0;
             // Turned on with the mode off: roll the next switch-on's guns now. Turned off: the menu's guns and
@@ -690,55 +1081,10 @@ menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const
             c.tracers = tracers::ClampMode(static_cast<int>(v));
             tracers::g_mode = c.tracers;
         }));
-        items.push_back(menu::Choice("Primary (MW2)", "Mw2Primary", p, mw2Names, [&c](float v) {
-            c.mw2Primary = static_cast<int>(v);
-            g_runtime.SetOption(CV_OPT_MW2_PRIMARY, v);
-            vmfeed::Prewarm(g_runtime);
-        }));
-        items.push_back(menu::Choice("Secondary (MW2)", "Mw2Secondary", s, mw2Names, [&c](float v) {
-            c.mw2Secondary = static_cast<int>(v);
-            g_runtime.SetOption(CV_OPT_MW2_SECONDARY, v);
-            vmfeed::Prewarm(g_runtime);
-        }));
-        // MW2's attachments, two per gun (MW2's own variants: their parts on the gun, their numbers and sounds).
-        static const char* const kAttachLabels[4] = {"Primary attachment", "Primary attachment 2", "Secondary attachment",
-                                                     "Secondary attachment 2"};
-        for (int i = 0; i < 4; ++i) {
-            items.push_back(menu::Choice(kAttachLabels[i], kAttachKeys[i], c.mw2Attach[i], kAttachmentNames, [&c, i](float v) {
-                c.mw2Attach[i] = static_cast<int>(v);
-                if (!ChosenGuns(c)) return; // RandomLoadout: random attachments
-                g_runtime.SetOption(static_cast<CvOption>(CV_OPT_MW2_ATTACH_PRIMARY_1 + i), v);
-                vmfeed::Prewarm(g_runtime);
-            }));
-            // The label names the gun it dresses (the slot's gun as picked above), so an attachment goes on the
-            // gun meant: "Secondary attachment (Glock 18)".
-            items.back().title = [&c, names = mw2Names, p, s, i]() {
-                const int gun = i < 2 ? (c.mw2Primary >= 0 ? c.mw2Primary : p) : (c.mw2Secondary >= 0 ? c.mw2Secondary : s);
-                const bool known = gun >= 0 && gun < static_cast<int>(names.size());
-                return std::string(kAttachLabels[i]) + (known ? " (" + names[static_cast<std::size_t>(gun)] + ")" : "");
-            };
-            // Only what that gun takes in the player's MW2 (None always): no attachment picked that it lacks.
-            items.back().allowed = [&c, p, s, i](int v) {
-                const int gun = i < 2 ? (c.mw2Primary >= 0 ? c.mw2Primary : p) : (c.mw2Secondary >= 0 ? c.mw2Secondary : s);
-                if (v == 0) return true;
-                const std::uint32_t takes = gun >= 0 ? g_runtime.Mw2GunAttachments(static_cast<std::uint32_t>(gun)) : 0;
-                return v < 32 && (takes >> v & 1u) != 0;
-            };
-            items.back().help = "MW2's attachments, as MW2 offers them per class: rifles take sights, silencer, FMJ, "
-                                "extended mags, heartbeat, grenade launcher, shotgun; SMGs rapid fire and akimbo too; LMGs "
-                                "grip; pistols tactical knife and akimbo. Each row offers only what its gun takes (a pair "
-                                "the gun lacks falls back to the closest it has). X (D-pad down) switches to the grenade launcher or the shotgun and back. Used "
-                                "with random guns off (then random guns come with random attachments); with weapon "
-                                "sets, on the gun leading key 1 or 2.";
-        }
         items.push_back(menu::Number("Spare ammo", "AmmoScale", c.ammoScale, 1.0f, 10.0f, 1.0f, "x%.0f",
                                      apply([&c](float v) { c.ammoScale = v; })));
         items.push_back(menu::Number("Grenades carried", "Frags", static_cast<float>(c.frags), 0.0f, 10.0f, 1.0f, "%.0f",
                                      apply([&c](float v) { c.frags = static_cast<int>(v); })));
-        items.push_back(menu::Choice("Lethal (G / RB)", "Lethal", c.lethal, {"Frag", "Semtex", "C4", "Claymore", "Throwing knife"},
-                                     apply([&c](float v) { c.lethal = std::clamp(static_cast<int>(v), 0, 4); })));
-        items.push_back(menu::Choice("Tactical (T / D-pad left)", "Tactical", c.tactical, {"None", "Flashbang", "Stun", "Smoke"},
-                                     apply([&c](float v) { c.tactical = std::clamp(static_cast<int>(v), 0, 3); })));
         items.push_back(menu::Flag("Scavenger (kills give ammo)", "Scavenger", c.scavenger,
                                    apply([&c](float v) { c.scavenger = v != 0; })));
     } else {
@@ -827,6 +1173,8 @@ menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const
     items.push_back(menu::Choice("Gun lighting", "ViewmodelLight", c.viewmodelLight, {"Fixed", "Time of day", "Surroundings"},
                                  [&c](float v) { c.viewmodelLight = std::clamp(static_cast<int>(v), 0, 2); }));
     items.push_back(menu::Flag("Muzzle flash", "MuzzleFlash", c.muzzleFlash, [&c](float v) { c.muzzleFlash = v != 0; }));
+    items.push_back(menu::Number("View bob", "ViewBob", c.mw2.viewBob, 0.0f, 1.0f, 0.05f,
+                                 "%.2fx", [&c](float v) { c.mw2.viewBob = std::clamp(v, 0.0f, 1.0f); }));
     items.push_back(menu::Number("Muzzle flash strength", "MuzzleFlashStrength", c.muzzleFlashStrength, 0.1f, 1.5f, 0.1f,
                                  "%.1fx", [&c](float v) { c.muzzleFlashStrength = std::clamp(v, 0.1f, 1.5f); }));
     items.push_back(menu::Flag("Shell casings", "ShellEject", c.shellEject, [&c](float v) { c.shellEject = v != 0; }));
@@ -834,6 +1182,13 @@ menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const
                                  flashlight::kBrightnessMin, flashlight::kBrightnessMax, 1.0f, "%.0f", [&c](float v) {
                                      c.flashlightBrightness = std::clamp(v, flashlight::kBrightnessMin, flashlight::kBrightnessMax);
                                  }));
+    items.push_back(menu::Choice("Third person model", "ThirdPersonModel", c.thirdPersonModel, {"GTA character", "MW2 soldier"},
+                                 [&c](float v) {
+                                     c.thirdPersonModel = std::clamp(static_cast<int>(v), 0, 1);
+                                     if (c.thirdPersonModel) depthprobe::g_enabled = true;
+                                 }));
+    items.push_back(menu::Choice("Class screen pose", "ClassPose", c.classPose, {"Off", "MW2 soldier", "GTA character"},
+                                 [&c](float v) { c.classPose = std::clamp(static_cast<int>(v), 0, 2); }));
     items.push_back(menu::Choice("Gun over radar", "GunOverRadar", c.gunOverRadar, {"Over", "Ghost", "Hidden"},
                                  [&c](float v) { c.gunOverRadar = std::clamp(static_cast<int>(v), 0, 2); }));
     items.push_back(menu::Flag("Minimap follows view", "MinimapFollowsView", c.minimapFollowsView,
@@ -1024,10 +1379,22 @@ void ScriptMain() {
     const std::vector<CvWeaponInfo> mw2Guns = g_runtime.Mw2Guns();
     Logf("CODV: %zu MW2 guns in the menu", mw2Guns.size());
     menu::Model settingsMenu = BuildMenu(cfg, weapons, rules, mw2Guns);
-    pad::Chord chord, toggleChord, flashlightChord;
+    const cac::Catalog classCatalog = ClassCatalog(mw2Guns);
+    cac::Screen classScreen;
+    bool classOpen = false;
+    bool applyHold = false; // apply-now's key still down
+    int lastEdited = 0;     // the gun slot (0..3) the class menu changed last
+    int classAsked = -1;   // a class picked on MW2's list, not yet equipped
+    int classPending = -1; // waiting for the bag (One Man Army) or the next life
+    DWORD classAt = 0;     // when the bag's change is done
+    DWORD lifeStart = GetTickCount();
+    bool wasAlive = true;
+    int classShownGun = -1; // the gun the Create-a-Class pose holds
+    pad::Chord chord, toggleChord, flashlightChord, classChord;
     g_toggleKey = cfg.toggleKey;
     g_menuKey = cfg.menuKey;
     g_flashlightKey = cfg.flashlightKey;
+    g_classKey = cfg.classKey;
     bool flashlightOn = false;
     std::string banner;
     DWORD bannerUntil = 0;
@@ -1096,9 +1463,228 @@ void ScriptMain() {
         mw2drv.SetInteractBlocked(ksfeed::AtCrate() || (!Call<BOOL>(gta::IS_USING_KEYBOARD_AND_MOUSE, 2) && ksfeed::Holding()));
         if (chord.Pressed(buttons, cfg.menuChord) || g_menuToggle.exchange(false)) settingsMenu.open = !settingsMenu.open;
         if (flashlightChord.Pressed(buttons, cfg.flashlightChord)) g_flashlightPress = true;
-        menu::Tick(settingsMenu, buttons, save);
+        // The Create-a-Class screen (MW2's look, drawn by the runtime over it all) while CODV is on: one of the
+        // two menus open at a time; the open one takes the keys. It opens on the slots, as MW2's does.
+        const bool classPress = classChord.Pressed(buttons, cfg.classChord) | g_classToggle.exchange(false);
+        if (classPress && cfg.enabled && !mw2Guns.empty() && !classCatalog.Grouped()) {
+            Log("CODV: the Create-a-Class screen needs MW2's menus from the setup");
+            banner = "Create a Class: run CODV Setup again to import MW2's menus";
+            bannerUntil = GetTickCount() + 3000;
+        } else if (classPress && cfg.enabled && !mw2Guns.empty()) {
+            classOpen = !classOpen;
+            if (classOpen) {
+                settingsMenu.open = false;
+                // It opens on the equipped class's guns; Back from there shows MW2's list of the five.
+                classScreen = cac::Screen{};
+                classScreen.cls = cfg.classIndex;
+                classScreen.list = false;
+                // Weapon sets: it edits each key's first gun (the class's own) until Q / E pick another.
+                for (int& p : g_setPos) p = 0;
+                for (int k = 0; k < 4; ++k) g_runtime.SetOption(CV_OPT_SET_EDIT, static_cast<float>(k * 3));
+                menu::Drain();
+                menu::Sound("SELECT");
+            }
+        }
+        if (settingsMenu.open || !cfg.enabled) classOpen = false;
+        if (!classOpen && (g_setPos[0] | g_setPos[1] | g_setPos[2] | g_setPos[3])) {
+            for (int k = 0; k < 4; ++k) g_setPos[k] = 0, g_runtime.SetOption(CV_OPT_SET_EDIT, static_cast<float>(k * 3));
+        }
+        static bool classShown = false;
+        if (classOpen) {
+            // Right, A and Enter pick; left goes back a popup; B, Escape and Backspace go back (on the slots: close).
+            const menu::Nav nav = menu::Read(buttons);
+            // Weapon sets or random guns: the guns carried, each key's at its place (a weapon set's second or
+            // third: this session's, not saved).
+            const bool sets = (cfg.weaponSets || !ChosenGuns(cfg)) && !classScreen.list;
+            cac::Class cls = sets ? SetClass(cfg, mw2Guns) : ClassOf(cfg, mw2Guns);
+            const cac::Class was = cls;
+            // Renaming a class (X / R on MW2's list): GTA's keyboard, the screen waiting under it.
+            static int renaming = -1;
+            bool typing = false;
+            if (renaming >= 0) {
+                const int state = Call<int>(gta::UPDATE_ONSCREEN_KEYBOARD);
+                if (state == 0) {
+                    typing = true;
+                } else {
+                    if (state == 1) {
+                        const char* typed = Call<const char*>(gta::GET_ONSCREEN_KEYBOARD_RESULT);
+                        std::string name = typed ? typed : "";
+                        name.erase(0, name.find_first_not_of(' '));
+                        name.erase(name.find_last_not_of(' ') + 1);
+                        cfg.classNames[renaming] = name.substr(0, 31);
+                        save(ClassNameKey(renaming), cfg.classNames[renaming]);
+                        SendClassNames(cfg);
+                        menu::Sound("SELECT");
+                    }
+                    renaming = -1;
+                    typing = true; // this frame's keys were the keyboard's
+                }
+                menu::Drain();
+            } else if (nav.rename && classScreen.list && !classScreen.Top()) {
+                renaming = classScreen.cls;
+                Call<void>(gta::DISPLAY_ONSCREEN_KEYBOARD, 0, "FMMC_KEY_TIP8", "", cfg.classNames[renaming].c_str(), "", "", "", 31);
+                typing = true;
+            }
+            if (typing) {
+            } else if (nav.back || (nav.change < 0 && classScreen.Top())) {
+                classOpen = classScreen.Press(cac::Key::Back, cls, classCatalog);
+                menu::Sound("BACK");
+            } else if (nav.change > 0) {
+                classScreen.Press(cac::Key::Accept, cls, classCatalog);
+                menu::Sound("SELECT");
+            }
+            // Q / E, LB / RB on a gun's row (weapon sets): which of its key's three guns the menu edits.
+            if (classOpen && !typing && sets && cfg.weaponSets && nav.set != 0 && !classScreen.Top() && GunSlot(classScreen.slot) >= 0) {
+                const int slot = GunSlot(classScreen.slot);
+                g_setPos[slot] = (g_setPos[slot] + nav.set + 3) % 3;
+                g_runtime.SetOption(CV_OPT_SET_EDIT, static_cast<float>(slot * 3 + g_setPos[slot]));
+                cls = SetClass(cfg, mw2Guns);
+                menu::Sound("NAV_LEFT_RIGHT");
+            }
+            if (classOpen && !typing && nav.apply && !classScreen.list && !classScreen.Top()) {
+                // The gun of the row under the cursor; off the gun rows, the one edited last.
+                const int slot = GunSlot(classScreen.slot) >= 0 ? GunSlot(classScreen.slot) : lastEdited;
+                g_runtime.SetOption(CV_OPT_APPLY_NOW, static_cast<float>(slot));
+                Logf("CODV: apply now: slot %d, gun %d of its key", slot, g_setPos[slot] + 1);
+                menu::Sound("SELECT");
+                classOpen = false; // back to the game, the gun coming up
+                applyHold = true;  // Space / Y still down: no jump from it
+            }
+            if (classOpen && !typing && nav.vertical) {
+                classScreen.Press(nav.vertical < 0 ? cac::Key::Up : cac::Key::Down, cls, classCatalog);
+                menu::Sound("NAV_UP_DOWN");
+            }
+            const bool classPicked = classScreen.picked >= 0;
+            if (classPicked) {
+                // A class picked on MW2's list: equipped (and edited from here on).
+                // When it comes in: MW2's One Man Army rules (perk_effects.h), settled with the player below.
+                classAsked = classScreen.picked;
+                classScreen.picked = -1;
+            }
+            if (!classPicked && !(cls == was)) {
+                // Which gun changed last (apply-now's gun off the gun rows).
+                if (cls.primary != was.primary || cls.attach[0] != was.attach[0] || cls.attach[1] != was.attach[1]) lastEdited = 0;
+                if (cls.secondary != was.secondary || cls.attach[2] != was.attach[2] || cls.attach[3] != was.attach[3])
+                    lastEdited = 1;
+                if (cls.sniper != was.sniper || cls.attach[4] != was.attach[4] || cls.attach[5] != was.attach[5]) lastEdited = 2;
+                if (cls.launcher != was.launcher) lastEdited = 3;
+            }
+            if (classPicked) {
+            } else if (!(cls == was) && sets) {
+                // The second and third places to the runtime alone; the rest to the class (saved).
+                SendSetGuns(cfg, was, cls);
+                const cac::Class base = ClassOf(cfg, mw2Guns);
+                const cac::Class own = ClassPart(base, cls);
+                if (!(own == base)) ApplyClass(cfg, base, own, save);
+            } else if (!(cls == was)) {
+                ApplyClass(cfg, was, cls, save);
+            }
+            // On the list, the class under the cursor; else the equipped one being edited.
+            const cac::Class shown = classScreen.list ? Resolve(cfg.classes[classScreen.cls], mw2Guns)
+                                     : sets           ? SetClass(cfg, mw2Guns)
+                                                      : ClassOf(cfg, mw2Guns);
+            g_setLine = sets && !classScreen.Top() ? SetLine(classScreen.slot) : std::string{};
+            {
+                // The body by each key's first gun as carried (the class's, or the random ones).
+                const auto first = [](int slot) { return static_cast<int>(g_runtime.Mw2SetGun(static_cast<std::uint32_t>(slot), 0) & 0xffff) - 1; };
+                g_skinGuns[0] = sets ? first(0) : -1;
+                g_skinGuns[1] = sets ? first(1) : -1;
+            }
+            classShownGun = PoseGun(classScreen, shown);
+            if (classOpen && !SendClassScreen(classScreen, shown, classScreen.list ? classScreen.cls : cfg.classIndex,
+                                              cfg.classPose == 1     ? CV_CLASS_POSE_SOLDIER
+                                              : classpose::Active() ? CV_CLASS_POSE_CHARACTER
+                                                                    : 0u)) {
+                classOpen = false;
+                Log("CODV: the Create-a-Class screen needs MW2's HUD from the setup");
+                banner = "Create a Class: run CODV Setup again to import MW2's menus";
+                bannerUntil = GetTickCount() + 3000;
+            }
+        } else {
+            menu::Tick(settingsMenu, buttons, save);
+        }
+        if (classShown && !classOpen) g_runtime.ClassScreen(nullptr);
+        classShown = classOpen;
+        // After the menu's apply-now, the player's keys wait for Space / Y to come up (Space is MW2's jump).
+        if (applyHold && (GetAsyncKeyState(VK_SPACE) & 0x8000) == 0 && (buttons & pad::kY) == 0) applyHold = false;
+        if (applyHold) {
+            // GTA's own jump (Space) and enter (Y) too: the ped is GTA's for the frame the menu hands it back.
+            Call<void>(gta::DISABLE_CONTROL_ACTION, 0, 22, TRUE);
+            Call<void>(gta::DISABLE_CONTROL_ACTION, 0, 23, TRUE);
+        }
+        const bool anyMenu = settingsMenu.open || classOpen || applyHold;
 
         const Ped player = Call<Ped>(gta::PLAYER_PED_ID);
+        // MW2's class change mid-life (One Man Army), and the perks acting on GTA's side.
+        {
+            const bool alive = !Call<BOOL>(gta::IS_PED_DEAD_OR_DYING, player, TRUE);
+            const DWORD now = GetTickCount();
+            if (alive && !wasAlive) lifeStart = now;
+            if (!alive && classPending >= 0) { // the next life comes with it
+                EquipClass(cfg, classPending, mw2Guns, save);
+                classPending = -1;
+            }
+            wasAlive = alive;
+            if (classAsked >= 0) {
+                const float life = static_cast<float>(now - lifeStart) / 1000.0f;
+                const bool oma = perks::g_picks[0] == perks::kOneManArmy;
+                switch (perkfx::WhenClassChanges(alive && cfg.enabled, life, oma)) {
+                case perkfx::Change::Now:
+                    EquipClass(cfg, classAsked, mw2Guns, save);
+                    classPending = -1;
+                    break;
+                case perkfx::Change::AfterBag:
+                    classPending = classAsked;
+                    classAt = now + static_cast<DWORD>(perks::kOmaChangeSeconds * 1000.0f);
+                    g_runtime.PlayAlias("foly_onemanarmy_bag3_plr");
+                    Logf("CODV: One Man Army: class %d in %.0f s", classAsked + 1, perks::kOmaChangeSeconds);
+                    break;
+                case perkfx::Change::NextLife:
+                    classPending = classAsked;
+                    classAt = 0;
+                    banner = "The class comes in with the next life";
+                    bannerUntil = now + 2500;
+                    break;
+                }
+                classAsked = -1;
+            }
+            if (classPending >= 0 && classAt) {
+                if (now >= classAt) {
+                    EquipClass(cfg, classPending, mw2Guns, save);
+                    classPending = -1;
+                    classAt = 0;
+                } else {
+                    Call<void>(gta::DISABLE_PLAYER_FIRING, Call<Player>(gta::PLAYER_ID), TRUE); // the bag in hand
+                }
+            }
+            perkfx::Tick(player, cfg.enabled);
+            // MW2's soldier takes his hits standing: GTA's bullet and blast stumbles (a ragdoll) would hand
+            // the ped back to GTA, his MW2 legs sliding on. GTA's ragdoll stays for death and vehicles.
+            const bool onFoot = !Call<BOOL>(gta::IS_PED_IN_ANY_VEHICLE, player, FALSE);
+            Call<void>(gta::SET_PED_CAN_RAGDOLL, player, !(cfg.enabled && alive && onFoot));
+        }
+        // MW2's Last Stand: its reserve under the health bar, before anything reads the health this frame.
+        // MW2's deathstreaks (Final Stand through the Last Stand's ground), before the health is read too.
+        {
+            deathstreak::Hooks hooks;
+            hooks.gunFor = [&mw2Guns](Hash weapon) {
+                for (std::size_t i = 0; i < mw2Guns.size(); ++i)
+                    if (static_cast<Hash>(mw2Guns[i].gta_hash) == weapon) return static_cast<int>(i);
+                return -1;
+            };
+            hooks.primary = [&cfg](int gun) {
+                const int g = gun >= 0 ? gun : cfg.mw2Primary;
+                // Copycat's gun comes bare (the killer's attachments are not the class's); the class's own
+                // attachments come back with its primary.
+                for (int i = 0; i < 2; ++i)
+                    g_runtime.SetOption(AttachOption(i), gun >= 0 ? 0.0f : static_cast<float>(cfg.mw2Attach[i]));
+                if (g >= 0) g_runtime.SetOption(CV_OPT_MW2_PRIMARY, static_cast<float>(g));
+            };
+            // The mode, not MW2's hands: those let go the moment the player starts dying.
+            deathstreak::Tick(g_runtime, player, cfg.deathstreak, cfg.enabled, now, hooks, Log);
+        }
+        laststand::Tick(g_runtime, player, cfg.perks[2] == perks::kLastStand, deathstreak::FinalStand(),
+                        cfg.enabled && driving, now, Log);
         if (liveCollision) physlevel::Tick();
         tracers::Tick(); // MW2's tracers in flight, every frame (the player's shots and the killstreaks')
         // Movers for the MW2 world every frame it may be used (the mode, or the debug probe).
@@ -1117,7 +1703,7 @@ void ScriptMain() {
             if (!blocked) blocked = settling;
         }
         // The CODV menu open: CODV stays on (view, gun, HUD), the player stands still while the keys drive the menu.
-        mw2drv.FreezeInput(settingsMenu.open);
+        mw2drv.FreezeInput(anyMenu);
         reasons.Update(blocked, [](const char* r) { Logf("CODV: %s", r); });
         // Story missions and cutscenes: what changes for the player, in the log (mission_log.h).
         missionlog::Tick(player, cfg.enabled, blocked, Log);
@@ -1196,7 +1782,7 @@ void ScriptMain() {
             static DWORD missionSeenAt = 0;
             if (mission) missionSeenAt = now ? now : 1;
             kf.deathCounts = cfg.enabled && (cfg.killstreaksInMissions || (!mission && (!missionSeenAt || now - missionSeenAt > 5000)));
-            kf.menuOpen = settingsMenu.open;
+            kf.menuOpen = anyMenu;
             kf.buttons = buttons;
             // Hostile kills count while the mode is on (on foot, in a vehicle, in a killstreak's view), in a
             // story mission only with KillstreaksInMissions.
@@ -1220,6 +1806,21 @@ void ScriptMain() {
             const bool juggOn = !otherMode && cfg.policeJuggernauts && cfg.enabled && g_runtime.IsLoaded() && !mission;
             juggernauts.SetPoliceGrace(ksfeed::PoliceGrace());
             juggernauts.Tick(g_runtime, player, juggOn, view, cfg.juggernautCinematics, cfg.mw2Hud && want, Log);
+        }
+        // The Create-a-Class pose (class_pose.h): on foot under MW2, a camera in front of the player shows it (or
+        // MW2's soldier in its place) with the gun the screen is on; MW2's eye steps aside meanwhile.
+        const bool posing = classOpen && cfg.classPose != 0 && mw2drv.Active() && !mw2drv.InVehicle() &&
+                            !ksfeed::RemoteActive() && !juggernauts.CinematicActive();
+        if (posing != classpose::Active()) {
+            if (posing) {
+                mw2drv.Suspend(true);
+                if (cfg.classPose == 2) mw2drv.Reveal(player); // MW2's soldier: the player stays hidden
+                classpose::Begin(player);
+            } else {
+                classpose::End();
+                mw2drv.Suspend(false);
+                if (!mw2drv.Active()) Call<void>(gta::RENDER_SCRIPT_CAMS, FALSE, FALSE, 0, TRUE, FALSE, 0);
+            }
         }
         // A killstreak's camera (or a Juggernaut cinematic) has the view: MW2's eye steps aside, then comes back.
         const bool cinematic = juggernauts.CinematicActive();
@@ -1263,8 +1864,36 @@ void ScriptMain() {
             hi.active = true;
             hi.fovY = 50.0f;
             hi.crosshair = false;
-            hi.weaponBar = cfg.mw2Hud;
+            hi.weaponBar = cfg.mw2Hud || classOpen;
             hi.cinematic = cinematic; // a cinematic: MW2's splash (his title) alone
+            vmfeed::UpdateHud(g_runtime, hi);
+            bodyfeed::Tick(g_runtime, player, false, 0.0f, Log);
+            gtaaudio::Tick(true);
+            WAIT(0);
+            continue;
+        }
+        if (posing) {
+            // The player stands frozen in the pose with the gun's GTA stand-in; only MW2's HUD (the screen) runs.
+            const Hash gun = classShownGun >= 0 && classShownGun < static_cast<int>(mw2Guns.size())
+                                 ? static_cast<Hash>(mw2Guns[static_cast<std::size_t>(classShownGun)].gta_hash)
+                                 : 0u;
+            vmfeed::Input soldier;
+            if (cfg.classPose == 2) {
+                classpose::Tick(player, gun);
+            } else {
+                // MW2's soldier in the player's place, lit as MW2's menu lights him: a steady key light, never the
+                // frame behind (by then the menu's dimmed backdrop) nor the night.
+                soldier.active = true;
+                soldier.cgFov = cfg.mw2.fov;
+                soldier.key = 1.0f, soldier.ambient = 0.45f;
+                soldier.scene = false;
+            }
+            vmfeed::Update(g_runtime, soldier);
+            vmfeed::HudInput hi;
+            hi.active = true;
+            hi.fovY = 42.0f;
+            hi.crosshair = false;
+            hi.weaponBar = true;
             vmfeed::UpdateHud(g_runtime, hi);
             bodyfeed::Tick(g_runtime, player, false, 0.0f, Log);
             gtaaudio::Tick(true);
@@ -1310,12 +1939,60 @@ void ScriptMain() {
             if (cfg.gunOverRadar != 0 && !Call<BOOL>(gta::IS_RADAR_HIDDEN))
                 radarbox::Box(Call<float>(gta::GET_SAFE_ZONE_SIZE), Call<float>(gta::GET_ASPECT_RATIO, FALSE), vi.keepOut);
             vi.keepOutAlpha = cfg.gunOverRadar == 2 ? 0.0f : 0.18f;
+            // MW2's soldier on the Create-a-Class screen: drawn by the gun's renderer, over the whole screen.
+            if (classOpen && cfg.classPose == 1 && mw2On) {
+                vi.active = true;
+                for (float& k : vi.keepOut) k = 0.0f;
+            }
+            // MW2's soldier in the player's place in third person, drawn by the same renderer.
+            // Dead or dying, GTA's own body falls (its ragdoll): MW2's soldier steps aside for it.
+            const bool alive = !Call<BOOL>(gta::IS_PED_DEAD_OR_DYING, player, TRUE);
+            // Hurt (health and armour down since the last frame): MW2's soldier flinches.
+            {
+                static int lastHp = -1;
+                const int hp = Call<int>(gta::GET_ENTITY_HEALTH, player) + Call<int>(gta::GET_PED_ARMOUR, player);
+                if (alive && lastHp >= 0 && hp < lastHp) g_runtime.SetOption(CV_OPT_PLAYER_HURT, 1.0f);
+                lastHp = alive ? hp : -1;
+            }
+            mw2drv.SetWorldBody(cfg.thirdPersonModel != 0 && cfg.viewmodel && alive && !worldsoldier::Failing());
+            const bool worldWant = alive && cfg.thirdPersonModel != 0 && cfg.viewmodel && mw2On && mw2drv.ThirdPerson() &&
+                                   !mw2drv.InVehicle() && !classpose::Active() && !classOpen;
+            // MW2's Tactical Insertion: the frag button sets the flare down; the next life starts at it.
+            {
+                const bool fragPressed = Call<BOOL>(gta::IS_DISABLED_CONTROL_JUST_PRESSED, 0, 58) ||
+                                         Call<BOOL>(gta::IS_DISABLED_CONTROL_JUST_PRESSED, 0, 44);
+                const bool onFoot = Call<BOOL>(gta::IS_PED_ON_FOOT, player) != FALSE;
+                const bool use = fragPressed && mw2On && onFoot && !anyMenu;
+                insertion::Tick(player, cfg.enabled && cfg.lethal == equip::kTacticalInsertion, use, Log);
+                blastshield::Tick(g_runtime, player, cfg.enabled && cfg.lethal == equip::kBlastShield, use, Log);
+            }
+            // MW2's weapon swap: a fallen enemy's gun for the one in hand (F held at his body).
+            {
+                const int attach[2] = {cfg.mw2Attach[0], cfg.mw2Attach[1]};
+                const bool onFoot = Call<BOOL>(gta::IS_PED_ON_FOOT, player) != FALSE;
+                mw2drv.SetPickupNear(pickup::Tick(g_runtime, player, mw2On && onFoot && !anyMenu, mw2drv.TakePickup(),
+                                                  mw2Guns, cfg.mw2Primary, attach, Log));
+            }
+            worldsoldier::View wv{};
+            const bool worldView =
+                worldWant && mw2drv.WorldView(wv.feet, wv.heading, wv.cam, wv.rot, wv.fovY, wv.tilt, wv.roll);
+            if (worldsoldier::Tick(g_runtime, worldView ? &wv : nullptr, Log)) {
+                vi.active = true;
+                for (float& k : vi.keepOut) k = 0.0f;
+            }
             vi.cgFov = cfg.mw2.fov;
             const mw2input::Light light = mw2input::ViewmodelLight(Call<int>(gta::GET_CLOCK_HOURS), Call<int>(gta::GET_CLOCK_MINUTES),
                                                                    Call<int>(gta::GET_INTERIOR_FROM_ENTITY, player) != 0);
             vi.key = light.key, vi.ambient = light.ambient;
             if (cfg.viewmodelLight == 0) vi.key = 1.0f, vi.ambient = 0.35f; // fixed daylight
             vi.scene = cfg.viewmodelLight == 2;
+            // GTA's sun and its shade on MW2's gun and soldier (with the scene's light).
+            if (vi.scene && Call<int>(gta::GET_INTERIOR_FROM_ENTITY, player) == 0) {
+                const sunlight::Sun sun = sunlight::Tick(player);
+                vi.sun = true;
+                for (int a = 0; a < 3; ++a) vi.sunView[a] = sun.view[a];
+                vi.key *= sun.lit;
+            }
             // The heartbeat sensor's display, while the gun shown carries one.
             heartbeat::Tick(player, vi.active && vmfeed::TrackerShown(),
                             mw2drv.CurrentView().active ? mw2drv.CurrentView().heading
@@ -1336,7 +2013,7 @@ void ScriptMain() {
             // CODV's flashlight: FlashlightKey flips it while MW2 drives the player on foot (not in a
             // killstreak's camera or the menu); a spot light from the gun along the view.
             {
-                const bool driving = mw2On && !remote && !settingsMenu.open;
+                const bool driving = mw2On && !remote && !anyMenu;
                 const bool was = flashlightOn;
                 flashlightOn = flashlight::Toggle(flashlightOn, g_flashlightPress.exchange(false), driving);
                 if (flashlightOn != was) {
@@ -1358,11 +2035,12 @@ void ScriptMain() {
             vmfeed::HudInput hi;
             // A ladder or a skydive keeps MW2's HUD (ammo, compass, killstreaks), without the crosshair.
             // A ladder or a skydive keeps MW2's HUD; a vehicle is GTA's alone (GTA's HUD).
-            hi.active = mw2On || (mw2drv.Borrowed() && !mw2drv.InVehicle());
+            // The Create-a-Class screen is MW2's HUD too, wherever the player is.
+            hi.active = mw2On || (mw2drv.Borrowed() && !mw2drv.InVehicle()) || classOpen;
             hi.fovY = mw2On ? mw2drv.CurrentView().fov : Call<float>(gta::GET_GAMEPLAY_CAM_FOV);
             hi.thirdPerson = mw2drv.ThirdPerson();
-            hi.crosshair = cfg.hud.crosshair && (mw2On || mw2drv.LadderTrying()) && !mw2drv.EasingIn(now);
-            hi.weaponBar = cfg.mw2Hud;
+            hi.crosshair = cfg.hud.crosshair && (mw2On || mw2drv.LadderTrying()) && !mw2drv.EasingIn(now) && !classOpen;
+            hi.weaponBar = cfg.mw2Hud || classOpen;
             hi.grenades = hudevents::Tick(g_runtime, player, mw2On && cfg.mw2Hud);
             {
                 // MW2's Riot Shield: bulletproof while it covers every armed hostile in sight (shield.h).
@@ -1453,7 +2131,7 @@ void ScriptMain() {
             static DWORD reloadTapAt = 0;
             equip::Frame ef;
             ef.on = true; // the mode is on and nothing blocks it (else the branch above)
-            const bool menu = settingsMenu.open;
+            const bool menu = anyMenu;
             ef.detonate = !menu && Call<BOOL>(gta::IS_DISABLED_CONTROL_PRESSED, 0, input::kEquipmentKey) != FALSE;
             if (!menu && equip::C4Out() && Call<BOOL>(gta::IS_DISABLED_CONTROL_JUST_PRESSED, 0, input::kReload)) {
                 ef.detonate |= equip::DoubleTap(now - reloadTapAt);
@@ -1491,6 +2169,8 @@ void ScriptMain() {
             if (mw2On && (mw2drv.Last().flags & CV_MOVE_SHIELD_FRONT)) {
                 gs.meleeDamage = g_runtime.MeleeDamage("riotshield_mp") * gs.pedDamage;
             }
+            // MW2's Commando: the knife reaches as far as MW2's lunge.
+            if (mw2On && cfg.perks[2] == perks::kCommando) gs.meleeRange = kCommandoMeleeRange;
             if (mw2On) {
                 const mw2::View& v = mw2drv.CurrentView();
                 gs.camera.active = true;

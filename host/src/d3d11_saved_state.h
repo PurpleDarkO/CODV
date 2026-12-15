@@ -46,7 +46,7 @@ struct SavedState {
     ID3D11DomainShader* ds = nullptr;
     ID3D11Buffer* vsCb[2]{};
     ID3D11Buffer* psCb = nullptr;
-    ID3D11ShaderResourceView* psSrv[2]{};
+    ID3D11ShaderResourceView* psSrv[6]{};
     ID3D11SamplerState* psSampler = nullptr;
 
     void Save(ID3D11DeviceContext* c) {
@@ -67,7 +67,7 @@ struct SavedState {
         c->DSGetShader(&ds, nullptr, nullptr);
         c->VSGetConstantBuffers(0, 2, vsCb);
         c->PSGetConstantBuffers(0, 1, &psCb);
-        c->PSGetShaderResources(0, 2, psSrv);
+        c->PSGetShaderResources(0, 6, psSrv);
         c->PSGetSamplers(0, 1, &psSampler);
     }
 
@@ -89,7 +89,7 @@ struct SavedState {
         c->DSSetShader(ds, nullptr, 0);
         c->VSSetConstantBuffers(0, 2, vsCb);
         c->PSSetConstantBuffers(0, 1, &psCb);
-        c->PSSetShaderResources(0, 2, psSrv);
+        c->PSSetShaderResources(0, 6, psSrv);
         c->PSSetSamplers(0, 1, &psSampler);
         for (auto*& r : rtv) SafeRelease(r);
         SafeRelease(dsv);

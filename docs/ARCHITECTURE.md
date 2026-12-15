@@ -186,6 +186,21 @@ own reactions keep doing).
   `viewmodel_render` (ScriptHookV's present callback, render thread) skins on the GPU and draws over the
   backbuffer with a private depth buffer, opaque then blended surfaces, saving and restoring GTA's pipeline
   state (`d3d11_saved_state.h`, after SK8V's x-ray pass).
+- **MW2's soldier in third person.** `world_soldier` (host) hides GTA's ped and its weapon entity and sends
+  the runtime the soldier's model-to-view transform from GTA's final rendered camera (`cv_mw2_world_soldier`);
+  the runtime poses MW2's soldier DObj with the character's third-person tree (`Character::pose_on`) and
+  `cv_vm_frame` hands him out as `CV_VM_SOLDIER | CV_VM_WORLD`. `viewmodel_render` draws him with GTA's field
+  of view and discards pixels where GTA's scene depth (`depth_probe`: reversed Z, linearised with the camera's
+  clip planes) is nearer.
+- **MW2's soldier's dress and stance.** The setup imports every faction's `mp_body_*` and a head from the same
+  zone (`codv-mw2data/src/skins.rs`, `viewmodels/soldiers.txt`); the runtime picks one by the class's faction
+  (`CV_OPT_SOLDIER_FACTION`) and its guns as MW2's `playerModelForWeapon` does, and names it after the gun's key
+  (`gun@body/head`) so each dress is built and cached once. His legs turn under the torso through tag_origin and
+  the back controllers (`codv-engine/src/legs.rs`). The first-person camera adds MW2's view bob and landing dip
+  (`codv-runtime/src/viewbob.rs`, `CvMoveOutput::view_offset`, scaled by `ViewBob`), and with `ViewmodelLight=2`
+  the gun and the soldier take their key light from GTA's sun and its shade (`host/src/sun_light.*`).
+- **Option ids.** `CV_OPT_KS_KILLS_FIRST` .. + 10 belong to the killstreak kill counts; the runtime asserts at
+  compile time that no other option falls in there.
 - **Weapon switches.** The first-time pullout is scaled to the weapon's `first_raise_time_ms` (retail's
   ANIM_RATE_TABLE scales slot 0xE by firstRaiseTime), so it ends when the weapon is ready instead of playing on
   at its native length and being cut by the next action. Each weapon keeps its mesh id in the runtime and its
@@ -337,7 +352,45 @@ from about 480 ms to about 1 ms. Only the GPU upload of the new textures stays o
 - **Guns.** `codv-runtime/src/arms.rs` `MENU_GUNS` lists MW2's base guns (no attachments) in MW2's class order;
   those the player's MW2 has become the menu's list (`cv_mw2_gun_count` / `cv_mw2_gun_info`), and
   `CV_OPT_MW2_PRIMARY` / `SECONDARY` put one in a slot (a fresh loadout; the new gun is raised). The menu's
-  attachment rows offer only what the slot's gun takes in the player's MW2 (`cv_mw2_gun_attachments`).
+  attachments offered are only what the slot's gun takes in the player's MW2 (`cv_mw2_gun_attachments`).
+- **Create a Class.** MW2's own screen: the import reads MW2's catalogue into `hud.json`'s `cac`
+  (`codv-mw2data/src/cac.rs`: `mp/statsTable.csv` for the guns' names, descriptions, pictures and bars and the
+  special grenades, `mp/attachmentTable.csv`, `mp/perkTable.csv` for the equipment and the perks with their Pro,
+  and the order of MW2's `popup_cac_*` menus in `localized_ui_mp.ff`) with the screen's art and strings
+  (`CLASS_MATERIALS`, `CLASS_STRINGS`). The host owns the class (the INI's keys) and the navigation
+  (`host/src/cac.h`: the slots, then MW2's popups: a gun's group, the gun, its first and second attachment; the
+  equipment, the special grenade, a perk); `cv_mw2_gun_group` gives each menu gun its MW2 group and place. Every
+  frame it sends the class, the cursor and the open popup (`cv_mw2_class_screen`, `CvClassScreen`), and the
+  runtime draws `menu_cac_assault` and its popup band with MW2's rectangles (`mw2hud/classes.rs`) over all of
+  MW2's HUD. The soldier who poses on it (`ClassPose=1`): the import writes MW2's body and a head
+  (`viewmodels/models/soldier_body.cvm`, `soldier_head.cvm`, from the first map zone with the soldier), each
+  gun's world model (`world_model`) and stand pose (`pose_anim`, a `pb_stand_alert*`); the runtime composes them
+  (`codv-engine/src/soldier.rs`: the head on `j_spine4`, the gun on `tag_weapon_right`), turns him to the camera
+  and hands him out through `cv_vm_frame` (`CV_VM_SOLDIER`), so the host draws him with the view model's
+  renderer, between the HUD's backdrop quads (`CV_HUD_QUAD_UNDER`) and the rest of the screen. On foot the
+  host's pose camera (`host/src/class_pose.cpp`) frames the hidden player and sends where its feet are in that
+  view (`CvClassScreen::soldier_place`, `soldier_fov_y`): the soldier stands there, the world dimmed behind.
+- **Keys 3 and 5 on the class screen.** CODV's sniper rifle and launcher (the loadout's slots 2 and 3) are two
+  more rows of the class (`CV_CLASS_SNIPER`, `CV_CLASS_LAUNCHER`; `CV_OPT_MW2_SNIPER`, `CV_OPT_MW2_LAUNCHER`); the
+  sniper rifle is dressed as the primary (`CV_OPT_MW2_ATTACH_SNIPER_1/2`, `CV_OPT_CAMO_SNIPER`). The launchers are
+  menu guns after MENU_GUNS, so MW2's secondary list has them too.
+- **Deathstreaks.** `host/src/deathstreak_rules.h` (pure) counts the deaths without a kill (gunplay's kills end the
+  run) and says what a life starts with; `deathstreak.cpp` does it on GTA's player: Painkiller through GTA's
+  defense modifiers, Martyrdom an owned grenade explosion where the player fell, Copycat the killer's GTA weapon
+  as its MW2 gun for one life, Final Stand through Last Stand's ground (`CV_OPT_LAST_STAND` 2: no weapon).
+- **Camouflage.** MW2's camouflage models (WeaponDef gunXModel / worldModel 1..8) share the gun's surfaces with
+  materials of their own, whose detail map (TS_DETAIL_MAP, tiled by the material's `detailScale`) is the
+  pattern. The import keeps every material's detail map (`.cvm` CVM3) and writes each camouflage as a skin (the
+  model without its vertices, `camo.N` on the gun's row: first person, world); the runtime puts the skin's
+  materials on the gun (`Disk::skinned`) for the primary's `CV_OPT_CAMO`, and the host's view model shader
+  multiplies the colour map by twice the detail map (`cv_vm_mesh_details`). The class screen offers what each
+  gun has (`cv_mw2_gun_camos`) in MW2's `popup_cac_primary_camo` order, named from `mp/camoTable.csv`.
+- **Perks.** MW2's own code reads most as playerstate bits (`codv-engine/src/perks.rs`); the ones GTA plays are
+  the host's: Stopping Power and Danger Close scale CODV's bullets and blasts (`host/src/perk_rules.h`), Hardline
+  takes a kill off every reward (`killstreaks.rs`), Scavenger's Pro fills the guns to MW2's max ammo
+  (`Gunner::with_bandolier`). Last Stand (`laststand_rules.h`, `last_stand.cpp`) keeps a reserve of GTA health
+  under the bar, since GTA kills at zero; going under the bar is the shot that would have killed, and
+  `CV_OPT_LAST_STAND` puts MW2's player in PM_LASTSTAND (iw4L's crawl) with the sidearm out.
 - **Keys.** `NumberKeys` (on): 1 / 2 (GTA's first weapon-category controls, taken under MW2) take out the
   primary / secondary (weapon_request loadout slots). G throws the frag, V is MW2's melee (the held gun's knife;
   GTA's camera key on the keyboard, R3 on a pad), C flips MW2's third-person camera. The runtime still accepts

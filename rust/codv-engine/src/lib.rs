@@ -16,8 +16,11 @@
 pub mod arms;
 pub mod body;
 pub mod grenade;
+pub mod legs;
 pub mod mesh;
+pub mod perks;
 pub mod player;
+pub mod soldier;
 pub mod units;
 pub mod viewmodel;
 pub mod world;

@@ -192,6 +192,20 @@ struct Model {
 #ifdef _WIN32
 // Drawing and input (menu.cpp). `save(key, value)` persists one INI key.
 void Tick(Model& m, unsigned short padButtons, const std::function<void(const std::string&, const std::string&)>& save);
+// A menu's keys this frame (the D-pad and the arrow keys repeat when held; right, A and Enter are `change` 1;
+// B, Escape and Backspace `back`), GTA kept off the pad meanwhile; Drain drops the keys pressed while no menu
+// was open. Sound plays one of GTA's frontend sounds (NAV_UP_DOWN, SELECT, BACK, ...).
+struct Nav {
+    int vertical = 0; // -1 up, 1 down
+    int change = 0;   // -1 left, 1 right / A / Enter
+    bool back = false;
+    bool rename = false; // pad X / R: rename the class under the cursor (MW2's list)
+    int set = 0;         // pad LB / RB, Q / E: the weapon set the class menu edits (-1, 1)
+    bool apply = false;  // pad Y / Space: the class menu's apply-now
+};
+Nav Read(unsigned short padButtons);
+void Drain();
+void Sound(const char* name);
 // Keyboard events forwarded from ScriptHookV's keyboard handler.
 void OnKey(unsigned long vk, bool down);
 #endif

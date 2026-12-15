@@ -123,9 +123,40 @@ enum CvOption : std::uint32_t {
     // what the host finds (cv_mw2_supply). 0, the default: as ever, and a found-guns run (CV_SUPPLY_SCARCE) ends:
     // the loadout the options had set is back. A runtime without it returns 0.
     CV_OPT_SCARCE = 53,
+    // MW2's perks, one per tier, each with its Pro: tier 1 (0 none, 1 Marathon, 2 Sleight of Hand, 3 Scavenger),
+    // tier 2 (0 none, 1 Lightweight, 2 Stopping Power, 3 Hardline, 4 Danger Close), tier 3 (0 none, 1 Commando,
+    // 2 Steady Aim, 3 Last Stand). Scavenger, Stopping Power, Hardline, Danger Close and Last Stand are the host's
+    // to play (perk_rules.h, laststand_rules.h);
+    // the runtime gives Scavenger's Pro (Bandolier: max ammo at spawn). A runtime without them returns 0 (ABI 10,
+    // optional; one from before Scavenger and the tier 2 perks refuses those values).
+    CV_OPT_PERK1 = 54,
+    CV_OPT_PERK2 = 55,
+    CV_OPT_PERK3 = 56,
+    // MW2's Last Stand (the host's, perk 3): 1 down (MW2's crawl, the sidearm carried out with its max ammo, no
+    // weapon switch; the equipment stays, its Pro), 2 Final Stand's (the crawl without a weapon), 0 up. A runtime
+    // without it returns 0 (ABI 10, optional).
+    CV_OPT_LAST_STAND = 57,
+    // The primary's camouflage (ABI 10 addition): 0 none, 1 woodland, 2 desert, 3 arctic, 4 digital, 5 urban, 6 red
+    // tiger, 7 blue tiger, 8 fall.
+    CV_OPT_CAMO = 58,
+    // CODV's key 3 and key 5 guns (ABI 10 addition): a menu gun index, as CV_OPT_MW2_PRIMARY.
+    CV_OPT_MW2_SNIPER = 59,
+    CV_OPT_MW2_LAUNCHER = 70,
+    // Key 3's sniper rifle's attachments (as CV_OPT_MW2_ATTACH_*) and camouflage (as CV_OPT_CAMO); ABI 10 additions.
+    CV_OPT_MW2_ATTACH_SNIPER_1 = 71,
+    CV_OPT_MW2_ATTACH_SNIPER_2 = 72,
+    CV_OPT_CAMO_SNIPER = 73,
+    CV_OPT_SOLDIER_FACTION = 74,
+    // Weapon sets: which of a key's guns the class menu's picks go to: slot * 3 + place (slot 0 primary,
+    // 1 secondary, 2 key 3, 3 key 5; place 0 the key's first, the class's own).
+    CV_OPT_SET_EDIT = 76,
+    // The class menu's apply-now: the gun it edits for slot `value` (0 primary, 1 secondary, 2 key 3, 3 key 5)
+    // raised at once.
+    CV_OPT_APPLY_NOW = 77,
+    CV_OPT_PLAYER_HURT = 75, // the player was hurt (value ignored): MW2's soldier flinches // MW2's soldier's faction: 0 TF141, 1 Rangers, 2 SEALs, 3 Militia, 4 OpFor, 5 Spetsnaz
     // The player's own kill count for a reward: CV_OPT_KS_KILLS_FIRST + (CvKillstreak id - 1), 1..99 kills, 0 back
     // to the table's (spaced or MW2's); over every other count. A runtime without them returns 0 (ABI 10, optional).
-    CV_OPT_KS_KILLS_FIRST = 60,
+    CV_OPT_KS_KILLS_FIRST = 60, // .. 69: the options after it start at 70
 };
 // cv_mw2_supply kinds (ABI 10 addition). PACK: a pack found (a magazine more for every carried gun and, when
 // one is carried, a frag: MW2's Scavenger pickup with its icon). SCARCE: the start of a found-guns run (one
@@ -324,6 +355,7 @@ struct CvMoveOutput {
     float camera[3];                        // CV_MOVE_THIRD_PERSON: MW2's third-person camera
     float camera_heading, camera_pitch;     // GTA heading, pitch up positive
     float roll;                             // CODV's lean: camera roll, degrees, right lean positive (eye already moved)
+    float view_offset[3];                   // MW2's view bob and landing dip: added to the first-person camera alone
 };
 
 // One vehicle, prop or ped near the player (cv_set_movers), as GTA reports it.
@@ -342,7 +374,15 @@ static_assert(offsetof(CvMover, box_min) == 72 && sizeof(CvMover) == 96);
 
 // The held MW2 weapon's first-person view model (ABI 4).
 // CV_VM_SCOPED: the scope overlay covers the view; keep the lens (ads, zoom), draw no view model.
-enum CvVmFrameFlags : std::uint32_t { CV_VM_VISIBLE = 1u << 0, CV_VM_SCOPED = 1u << 1 };
+// CV_VM_SOLDIER (ABI 10 addition): the frame is the Create-a-Class soldier (CV_CLASS_POSE_SOLDIER), framed for
+// CV_VM_SOLDIER_FOV_Y: drawn at that field of view as it is (no gun offsets, no muzzle flash).
+enum CvVmFrameFlags : std::uint32_t {
+    CV_VM_VISIBLE = 1u << 0,
+    CV_VM_SCOPED = 1u << 1,
+    CV_VM_SOLDIER = 1u << 2,
+    CV_VM_WORLD = 1u << 3, // with CV_VM_SOLDIER: MW2's soldier in the world (cv_mw2_world_soldier)
+};
+constexpr float CV_VM_SOLDIER_FOV_Y = 40.0f;
 struct CvVmFrame {
     std::uint32_t size;
     std::uint32_t flags; // CvVmFrameFlags
@@ -389,6 +429,16 @@ struct CvVmDraw {
     char color_map[64];
     char normal_map[64];
 };
+// A draw's detail map (ABI 10 addition, optional export cv_vm_mesh_details, one per draw in cv_vm_mesh_data's
+// order): MW2's camouflage pattern or a paint grain, a file stem under <data>\mw2\viewmodels\images\ (empty:
+// none), tiled `scale` times over the draw's texture coordinates; the colour map is multiplied by twice it.
+struct CvVmDetail {
+    char detail_map[64];
+    float scale[2];
+    std::uint32_t reserved[2];
+};
+static_assert(sizeof(CvVmDetail) == 80, "CvVmDetail");
+typedef std::uint32_t (*CvVmMeshDetailsFn)(const void*, std::uint32_t mesh_id, CvVmDetail* out, std::uint32_t capacity);
 // MW2's view muzzle flash (ABI 10 addition, optional export cv_vm_fx): sprites in the view model's space (as
 // the bones: D3D view axes, inches; corners bottom left, bottom right, top right, top left), their atlas cell
 // (u0, v0, u1, v1), MW2's colour, CV_VM_FX_ADD (added: its material blends ONE, ONE; else alpha-blended) and
@@ -417,7 +467,7 @@ static_assert(sizeof(CvTraceQuery) == 56 && offsetof(CvTraceQuery, mask) == 48);
 static_assert(sizeof(CvTraceResult) == 32);
 static_assert(sizeof(CvMoveSpawn) == 24 && sizeof(CvMoveInput) == 40 && offsetof(CvMoveInput, third_person_range) == 32);
 static_assert(offsetof(CvMoveOutput, position) == 16 && offsetof(CvMoveOutput, heading) == 52);
-static_assert(offsetof(CvMoveOutput, kick) == 64 && offsetof(CvMoveOutput, camera) == 72 && sizeof(CvMoveOutput) == 96);
+static_assert(offsetof(CvMoveOutput, kick) == 64 && offsetof(CvMoveOutput, camera) == 72 && sizeof(CvMoveOutput) == 108);
 static_assert(offsetof(CvMoveInput, weapon_request) == 28 && offsetof(CvHit, hitloc) == 12);
 
 static_assert(sizeof(CvCreateInfo) == 32 && offsetof(CvCreateInfo, log_path_utf8) == 16);
@@ -652,6 +702,8 @@ struct CvWeaponNumbers {
 // ABI 10: MW2's splatter_alt (the blood overlay): the image's alpha spread by the mask image (bits 8..)
 // against the quad's alpha, its intensity (low mask values show first).
 #define CV_HUD_QUAD_SPLATTER 8u
+// Drawn before the view model (the Create-a-Class backdrop behind MW2's soldier); the rest after it.
+#define CV_HUD_QUAD_UNDER 16u
 static_assert(sizeof(CvStreakView) == 600 && offsetof(CvStreakView, hint) == 32 && offsetof(CvStreakView, targets) == 80 &&
                   sizeof(CvWeaponNumbers) == 40,
               "CvStreakView");
@@ -698,6 +750,15 @@ typedef std::uint32_t (*CvMw2GunInfoFn)(const void*, std::uint32_t index, CvWeap
 // The attachments one of them takes in the player's MW2, as the menu's attachment values: bit k for value k
 // (1.. CV_OPT_MW2_ATTACH_*'s order); 0 for no such gun. Optional export (ABI 10 addition).
 typedef std::uint32_t (*CvMw2GunAttachmentsFn)(const void*, std::uint32_t index);
+// cv_mw2_set_gun (optional, ABI 10 addition): weapon sets: the gun at place `pos` of slot `slot`'s key (0 primary,
+// 1 secondary, 2 key 3, 3 key 5): bits 0..15 its menu gun index + 1 (0 none), 16..23 / 24..31 its attachments.
+typedef std::uint32_t (*CvMw2SetGunFn)(const void*, std::uint32_t slot, std::uint32_t pos);
+// Its group on MW2's Create-a-Class screen: the CvClassGroup in the low byte, its place in MW2's menu of that
+// group in the next; 0 for a gun MW2's menus do not offer (or an import from before the screen). Optional
+// export (ABI 10 addition).
+typedef std::uint32_t (*CvMw2GunGroupFn)(const void*, std::uint32_t index);
+// cv_mw2_gun_camos (optional, ABI 10 addition) has this signature too: the camouflages menu gun `index` has, bit N
+// for CV_OPT_CAMO value N (0 none).
 // Thrown grenades: those in flight and those that went off since the last call (each once).
 typedef std::uint32_t (*CvMw2GrenadesFn)(void*, CvGrenade*, std::uint32_t capacity);
 // The crosshair and scope for the camera's vertical FOV (degrees); 1 with `out` filled (flags 0:
@@ -732,6 +793,100 @@ struct CvHudText {
 };
 static_assert(sizeof(CvHudText) == 144 && offsetof(CvHudText, font) == 136, "CvHudText");
 typedef std::uint32_t (*CvMw2TextFn)(void*, const CvHudText* lines, std::uint32_t count);
+// The host's Create-a-Class screen, drawn in MW2's own look (its menu art, names and pictures from the import):
+// the class as the options set it, the slot under the cursor and the popup open on it. Sent every frame while
+// it is open (not sent again for half a second, or null, it is gone); 1 when MW2's HUD takes it. Optional
+// export (an ABI 10 addition).
+enum CvClassSlot : std::uint32_t {
+    CV_CLASS_PRIMARY = 0,
+    CV_CLASS_SECONDARY = 1,
+    CV_CLASS_EQUIPMENT = 2,
+    CV_CLASS_SPECIAL = 3, // the special grenade
+    CV_CLASS_PERK1 = 4,   // .. CV_CLASS_PERK1 + 2
+    CV_CLASS_DEATHSTREAK = 7, // ABI 10 addition
+    CV_CLASS_SNIPER = 8,      // CODV's key 3 (ABI 10 addition)
+    CV_CLASS_LAUNCHER = 9,    // CODV's key 5
+};
+// CV_CLASS_POSE_CHARACTER: the player behind the screen (the host's camera; no MW2 backdrop, the world dimmed).
+// CV_CLASS_POSE_SOLDIER: MW2's soldier with the gun, in cv_vm_frame (CV_VM_SOLDIER); the backdrop's quads carry
+// CV_HUD_QUAD_UNDER.
+enum CvClassPose : std::uint32_t { CV_CLASS_POSE_CHARACTER = 1, CV_CLASS_POSE_SOLDIER = 2 };
+enum CvClassPopup : std::uint32_t {
+    CV_CLASS_POPUP_NONE = 0,
+    CV_CLASS_POPUP_GROUPS = 1,      // popup_arg 0 the primary's groups, 1 the secondary's; items CvClassGroup
+    CV_CLASS_POPUP_WEAPONS = 2,     // popup_arg the CvClassGroup; items gun indices
+    CV_CLASS_POPUP_ATTACHMENTS = 3, // popup_arg which (0..3: primary 1, 2, secondary 1, 2; 4, 5 key 3's sniper rifle's); items attachment values
+    CV_CLASS_POPUP_EQUIPMENT = 4,   // items CV_OPT_LETHAL values
+    CV_CLASS_POPUP_SPECIAL = 5,     // items CV_OPT_TACTICAL values
+    CV_CLASS_POPUP_PERKS = 6,       // popup_arg the tier (0..2); items CV_OPT_PERK1..3 values
+    CV_CLASS_POPUP_CAMO = 7,        // a camouflage (ABI 10 addition): popup_arg 0 the primary's, 1 key 3's; items CV_OPT_CAMO values
+    CV_CLASS_POPUP_DEATHSTREAK = 8, // ABI 10 addition; items 0 none, 1 Copycat, 2 Painkiller, 3 Martyrdom, 4 Final Stand
+    CV_CLASS_POPUP_FACTION = 9,     // ABI 10 addition; items CV_OPT_SOLDIER_FACTION's values
+};
+// MW2's weapon groups, as its Create-a-Class menus have them (cv_mw2_gun_group).
+enum CvClassGroup : std::uint32_t {
+    CV_CLASS_GROUP_NONE = 0,
+    CV_CLASS_GROUP_ASSAULT_RIFLES = 1,
+    CV_CLASS_GROUP_SMGS = 2,
+    CV_CLASS_GROUP_LMGS = 3,
+    CV_CLASS_GROUP_SNIPER_RIFLES = 4,
+    CV_CLASS_GROUP_RIOT_SHIELD = 5,
+    CV_CLASS_GROUP_MACHINE_PISTOLS = 6,
+    CV_CLASS_GROUP_SHOTGUNS = 7,
+    CV_CLASS_GROUP_HANDGUNS = 8,
+    CV_CLASS_GROUP_LAUNCHERS = 9,
+};
+#define CV_CLASS_ITEM_DIM 1u // a choice the class cannot take as it stands (greyed)
+#define CV_CLASS_POPUP_MAX 32
+struct CvClassScreen {
+    std::uint32_t size; // sizeof(CvClassScreen)
+    std::uint32_t slot; // CvClassSlot under the cursor (on the list: the class under it)
+    std::int32_t primary, secondary; // menu gun indices (cv_mw2_gun_info), -1 none
+    std::int32_t attachments[4];     // CV_OPT_MW2_ATTACH_* values: primary 1, 2, secondary 1, 2
+    std::int32_t lethal, tactical;   // CV_OPT_LETHAL / CV_OPT_TACTICAL values
+    std::int32_t perks[3];           // CV_OPT_PERK1..3 values
+    std::uint32_t popup;             // CvClassPopup
+    std::uint32_t popup_arg;
+    std::uint32_t popup_count, popup_cursor;
+    std::int32_t popup_items[CV_CLASS_POPUP_MAX];
+    std::uint32_t popup_flags[CV_CLASS_POPUP_MAX]; // CV_CLASS_ITEM_DIM
+    std::uint32_t class_index; // the custom class shown (0..4: Custom Class 1..5)
+    std::uint32_t list;        // 1: MW2's list of the five classes (slot: the one under the cursor, shown)
+    std::uint32_t pose;        // CvClassPose: who poses on the screen (0 nobody)
+    // CV_CLASS_POSE_SOLDIER in the world: his feet in the view (D3D axes, inches) and its vertical FOV (degrees;
+    // 0: in front of MW2's backdrop instead).
+    float soldier_place[3];
+    float soldier_fov_y;
+    std::uint32_t camo;        // bits 0..7 the primary's camouflage (CV_OPT_CAMO), 8..15 the deathstreak, 16..23
+                               // and 24..31 keys 3 and 5's guns (menu gun + 1; 0 the runtime's own)
+    std::int32_t sniper_attachments[2]; // key 3's sniper rifle's (as attachments[])
+    std::uint32_t sniper_camo;          // its camouflage (as CV_OPT_CAMO)
+    std::uint32_t faction;              // the soldier's faction (CV_OPT_SOLDIER_FACTION)
+    std::uint32_t set_edit;             // weapon sets: nonzero when set_line shows
+    std::uint32_t skin_guns;            // the class's own primary / secondary (menu index + 1, bits 0..15 / 16..31;
+                                        // 0 the shown ones): the soldier's body goes by them
+    char set_line[96];                  // the row's key's three guns, the one edited marked (UTF-8)
+};
+static_assert(sizeof(CvClassScreen) == 476 && offsetof(CvClassScreen, popup_items) == 68, "CvClassScreen");
+typedef std::uint32_t (*CvMw2ClassScreenFn)(void*, const CvClassScreen* screen);
+// MW2's soldier in the world (optional export cv_mw2_world_soldier, ABI 10 addition): in third person the host
+// hides GTA's ped and he stands in its place, posed by MW2's third-person animation, holding the gun in hand as
+// the class dresses it. model_to_view: his model space (MW2's axes and units, feet at the origin, facing +X) to
+// the camera's D3D view space (inches), 3x4 row-major; fov_y the camera's vertical field of view. Returns 1
+// when he is shown; cv_vm_frame then gives him (CV_VM_SOLDIER | CV_VM_WORLD: drawn at ads_zoom_fov, hidden
+// where GTA's scene is nearer).
+struct CvWorldSoldier {
+    std::uint32_t size;
+    std::uint32_t on;
+    float model_to_view[12];
+    float fov_y;
+    std::uint32_t reserved[2];
+};
+static_assert(sizeof(CvWorldSoldier) == 68, "CvWorldSoldier");
+typedef std::uint32_t (*CvMw2WorldSoldierFn)(const void*, const CvWorldSoldier*);
+// cv_mw2_class_names (optional, ABI 10 addition): the player's names for the five custom classes, five 32-byte
+// NUL-terminated UTF-8 strings (an empty one: MW2's "Custom Class N").
+typedef std::uint32_t (*CvMw2ClassNamesFn)(const void*, const char* names);
 // A game mode's own count in the score bar's frame (the big number, its caption, the gold line under it, each
 // bar's share and row), sent every frame (gone when not sent again for half a second; null clears); 1 when
 // MW2's HUD takes it. Optional export (an ABI 10 addition).

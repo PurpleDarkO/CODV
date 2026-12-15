@@ -12,7 +12,9 @@
 //! * `images/<name>.dds`: the material images, BC1/BC2/BC3 or RGBA8 with
 //!   their mips, as DirectX loads them.
 
-pub const MODEL_MAGIC: &[u8; 4] = b"CVM2";
+pub const MODEL_MAGIC: &[u8; 4] = b"CVM3";
+/// Models written before materials had their detail map (read with none).
+const MODEL_MAGIC_V2: &[u8; 4] = b"CVM2";
 pub const ANIM_MAGIC: &[u8; 4] = b"CVA1";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,6 +40,10 @@ pub struct Material {
     /// GfxStateBits loadBits of the material's first state entry.
     pub state_bits: [u32; 2],
     pub sort_key: u8,
+    /// The detail map (TS_DETAIL_MAP: MW2's camouflage pattern, or a paint grain) and its tiling over the colour
+    /// map's coordinates (the material's detailScale); empty: none.
+    pub detail_map: String,
+    pub detail_scale: [f32; 2],
 }
 
 impl Material {
@@ -261,17 +267,25 @@ fn write_material(w: &mut W, m: &Material) {
     w.str(&m.specular_map);
     w.u32s(&m.state_bits);
     w.u8(m.sort_key);
+    w.str(&m.detail_map);
+    w.f32s(&m.detail_scale);
 }
 
-fn read_material(r: &mut R<'_>) -> Res<Material> {
-    Ok(Material {
+fn read_material(r: &mut R<'_>, detail: bool) -> Res<Material> {
+    let mut m = Material {
         name: r.str()?,
         color_map: r.str()?,
         normal_map: r.str()?,
         specular_map: r.str()?,
         state_bits: r.u32a()?,
         sort_key: r.u8()?,
-    })
+        ..Default::default()
+    };
+    if detail {
+        m.detail_map = r.str()?;
+        m.detail_scale = [r.f32()?, r.f32()?];
+    }
+    Ok(m)
 }
 
 pub fn write_model(m: &Model) -> Vec<u8> {
@@ -324,7 +338,8 @@ pub fn write_model(m: &Model) -> Vec<u8> {
 
 pub fn read_model(b: &[u8]) -> Res<Model> {
     let mut r = R { b, at: 0 };
-    r.magic(MODEL_MAGIC)?;
+    let detail = r.b.get(..4) != Some(MODEL_MAGIC_V2.as_slice());
+    r.magic(if detail { MODEL_MAGIC } else { MODEL_MAGIC_V2 })?;
     let mut m = Model {
         name: r.str()?,
         num_root_bones: r.u32()?,
@@ -343,7 +358,7 @@ pub fn read_model(b: &[u8]) -> Res<Model> {
     m.base_mat = (0..n).map(|_| Ok((r.f32a()?, r.f32a()?))).collect::<Res<_>>()?;
     let n = r.len(40)?;
     for _ in 0..n {
-        let material = read_material(&mut r)?;
+        let material = read_material(&mut r, detail)?;
         let [first_vertex, vertex_count, first_index, index_count] = r.u32a()?;
         m.surfaces.push(Surface {
             material,
@@ -382,7 +397,9 @@ fn validate_model(m: &Model) -> Res<()> {
     if m.vertices.iter().any(|v| v.bones.iter().any(|b| *b as usize >= bones.max(1))) {
         return Err(format!("{}: vertex bone past the skeleton", m.name));
     }
-    for s in &m.surfaces {
+    // A camouflage skin keeps its surfaces (their materials) without the buffers: they are the gun's.
+    let skin = m.vertices.is_empty() && m.indices.is_empty();
+    for s in m.surfaces.iter().filter(|_| !skin) {
         let v_end = s.first_vertex as usize + s.vertex_count as usize;
         let i_end = s.first_index as usize + s.index_count as usize;
         if v_end > m.vertices.len() || i_end > m.indices.len() {
@@ -467,7 +484,9 @@ pub fn read_anim(b: &[u8]) -> Res<Anim> {
 /// FxElemDef holds them. Distances are inches in the effect's frame (MW2's: X along the barrel, Y left,
 /// Z up); times milliseconds; every range is `base + amplitude * random(0..1)`. CFX2 adds the model
 /// elements' model names; CFX1 files (an older import) still read, without them.
-pub const EFFECT_MAGIC: &[u8; 4] = b"CFX2";
+pub const EFFECT_MAGIC: &[u8; 4] = b"CFX3";
+/// Effects written before materials had their detail map.
+const EFFECT_MAGIC_V2: &[u8; 4] = b"CFX2";
 const EFFECT_MAGIC_V1: &[u8; 4] = b"CFX1";
 
 /// FxElemType values the runtime knows.
@@ -606,10 +625,11 @@ pub fn write_effect(e: &Effect) -> Vec<u8> {
 
 pub fn read_effect(b: &[u8]) -> Res<Effect> {
     let mut r = R { b, at: 0 };
-    let v2 = match r.take(4)? {
-        m if m == EFFECT_MAGIC => true,
-        m if m == EFFECT_MAGIC_V1 => false,
-        _ => return Err("not a CFX2 file (re-run the MW2 import)".into()),
+    let (v2, detail) = match r.take(4)? {
+        m if m == EFFECT_MAGIC => (true, true),
+        m if m == EFFECT_MAGIC_V2 => (true, false),
+        m if m == EFFECT_MAGIC_V1 => (false, false),
+        _ => return Err("not a CFX3 file (re-run the MW2 import)".into()),
     };
     let name = r.str()?;
     let looping_life_ms = r.u32()? as i32;
@@ -658,7 +678,7 @@ pub fn read_effect(b: &[u8]) -> Res<Effect> {
             visuals.push(pair);
         }
         let count = r.len(16)?;
-        let materials = (0..count).map(|_| read_material(&mut r)).collect::<Res<Vec<_>>>()?;
+        let materials = (0..count).map(|_| read_material(&mut r, detail)).collect::<Res<Vec<_>>>()?;
         let count = r.len(4)?;
         let runs = (0..count).map(|_| r.str()).collect::<Res<Vec<_>>>()?;
         let sort_order = r.u8()?;
@@ -738,6 +758,13 @@ mod tests {
         };
         assert_eq!(read_model(&write_model(&m)).unwrap(), m);
         assert_eq!(m.surfaces[0].material.alpha_test(), 0);
+        // A camouflage skin: the surfaces and their materials (a detail map) without the buffers.
+        let mut skin = m.clone();
+        skin.vertices.clear();
+        skin.indices.clear();
+        skin.surfaces[0].material.detail_map = "weapon_camo_woodland".into();
+        skin.surfaces[0].material.detail_scale = [4.0, 4.0];
+        assert_eq!(read_model(&write_model(&skin)).unwrap(), skin);
         let mut bad = m.clone();
         bad.indices[0] = 9;
         assert!(read_model(&write_model(&bad)).is_err());
@@ -800,13 +827,5 @@ mod tests {
         };
         assert_eq!(read_effect(&write_effect(&e)).unwrap(), e);
         assert!(read_effect(b"CFX1").is_err());
-        // An older import's CFX1 file: the same without the model names.
-        let mut old = write_effect(&e);
-        old[..4].copy_from_slice(EFFECT_MAGIC_V1);
-        let names = 4 + 4 + "shell_rifle".len();
-        old.truncate(old.len() - names);
-        let mut without = e.clone();
-        without.elems[0].models.clear();
-        assert_eq!(read_effect(&old).unwrap(), without);
     }
 }

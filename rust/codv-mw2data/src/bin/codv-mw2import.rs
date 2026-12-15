@@ -48,6 +48,15 @@ fn main() -> ExitCode {
                 ),
                 Some(e) => println!("MW2 character not imported (third person keeps GTA's animation): {e}"),
             }
+            if v.soldier.is_empty() {
+                println!("Create a Class soldier: not imported (the screen shows MW2's backdrop)");
+            } else {
+                println!(
+                    "Create a Class soldier: {}, {} guns to hold, {} camouflage skins",
+                    v.soldier, v.world_models, v.camos
+                );
+                println!("Faction soldiers: {} (viewmodels/soldiers.txt)", v.soldiers);
+            }
         }
         Err(e) => eprintln!("MW2 viewmodels not imported (weapons still are): {e}"),
     }
@@ -68,8 +77,8 @@ fn main() -> ExitCode {
     match codv_mw2data::import_hud(mw2, &table, out) {
         Ok(h) => {
             println!(
-                "MW2 HUD: {} fonts, {} weapon bar items, {} strings, {} images, {} killstreaks",
-                h.fonts, h.items, h.strings, h.images, h.killstreaks
+                "MW2 HUD: {} fonts, {} weapon bar items, {} strings, {} images, {} killstreaks, {} class picks",
+                h.fonts, h.items, h.strings, h.images, h.killstreaks, h.class_picks
             );
             for m in h.missing.iter().take(10) {
                 println!("  HUD: missing {m}");

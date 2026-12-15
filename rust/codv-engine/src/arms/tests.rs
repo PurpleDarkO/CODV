@@ -254,6 +254,26 @@ fn reloads_take_the_authored_times() {
 }
 
 #[test]
+fn sleight_of_hand_halves_the_reload_of_a_gun_that_takes_perks() {
+    let mut t = table();
+    let mut gun = test_gun("perk_mp", 0);
+    gun.numbers.push(("inherits_perks".into(), 1.0));
+    t.weapons.push(gun);
+    let mut rig = Rig::new(&t, &["perk_mp"]);
+    let mut perks = crate::perks::Perks::default();
+    perks.set(0, crate::perks::SLEIGHT_OF_HAND);
+    perks.apply(&mut rig.player.ps.perks);
+    rig.frames(button::ATTACK, 30); // 3 shots
+    assert!(rig.frames(button::RELOAD, 1)[0].reload_started);
+    let mut t = 0;
+    while rig.frame(0).clip != 10 {
+        t += MS;
+        assert!(t < 5000, "reload never ended");
+    }
+    assert!((700..=800).contains(&t), "half of the 1500 ms reload: {t}");
+}
+
+#[test]
 fn sprinting_waits_for_the_reload_instead_of_cancelling_it() {
     let mut rig = Rig::new(&table(), &["auto_mp"]);
     rig.frames(button::ATTACK, 30); // 3 shots

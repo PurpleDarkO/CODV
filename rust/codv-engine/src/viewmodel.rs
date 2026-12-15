@@ -654,7 +654,7 @@ fn model_parent(m: &vm::Model, b: usize) -> Option<usize> {
 
 /// Bones of `m` named in `hide` or below one that is (asset_game
 /// `bone_has_hidden_ancestor`), as part-bit words.
-fn hidden_words(m: &vm::Model, hide: &[String]) -> [u32; 6] {
+pub(crate) fn hidden_words(m: &vm::Model, hide: &[String]) -> [u32; 6] {
     let mut words = [0u32; 6];
     if hide.is_empty() {
         return words;
@@ -706,7 +706,7 @@ fn append_mesh(mesh: &mut Mesh, other: &Mesh, bone_base: usize) -> Result<(), St
     Ok(())
 }
 
-fn append_model(mesh: &mut Mesh, m: &vm::Model, bone_base: usize, hide: &[u32; 6]) -> Result<(), String> {
+pub(crate) fn append_model(mesh: &mut Mesh, m: &vm::Model, bone_base: usize, hide: &[u32; 6]) -> Result<(), String> {
     for s in &m.surfaces {
         if anim_iw4::surface_hidden(&s.part_bits, hide, 0) {
             continue;
@@ -804,7 +804,7 @@ pub struct Rig {
 }
 
 /// IW view axes (x forward, y left, z up) to D3D view axes (x right, y up, z forward).
-fn iw_to_d3d() -> Mat4 {
+pub(crate) fn iw_to_d3d() -> Mat4 {
     Mat4::from_cols(
         Vec4::new(0.0, 0.0, 1.0, 0.0),
         Vec4::new(-1.0, 0.0, 0.0, 0.0),

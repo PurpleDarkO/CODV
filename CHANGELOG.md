@@ -6,6 +6,115 @@ noted with each release: a host and a runtime only work together on the same ABI
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
+Runtime ABI 10, unchanged in number, but the host and the runtime must come from the same release: the class
+screen's `CvClassScreen` grew (the weapon sets' line and the soldier's guns) and there are new optional exports
+(`cv_mw2_set_gun`) and options (76 and 77 for the class menu's weapon sets). **Run the setup again** to install
+it: it now also imports every faction's soldiers (your `CodVLegacy.ini` settings are kept).
+
+### Known issues
+- Dying in third person still shows GTA's ragdoll, not MW2's death animation.
+- The weapon swap (hold F) always replaces the primary, comes without the enemy's ammo, and has no pad button.
+- A weapon set's second and third guns picked in the class menu last until the next switch-on (not saved).
+- One Man Army has no effect: a class picked mid-life always comes in on the spot.
+- On foot with MW2 driving, a car no longer knocks the player down (GTA's ragdoll is kept for death and vehicles).
+- Cold-Blooded, Ninja and Scrambler are GTA adaptations; their effect is subtle.
+
+### Added
+- Create-a-Class with weapon sets: on a gun's row, the key's three guns show under the slots and Q / E
+  (LB / RB) pick which one the menu changes (the first is the class's own and saved; the second and third
+  last until the next switch-on); Space / Y raises the gun of the row at once, in both layouts.
+- MW2's remaining perks in Create-a-Class, in MW2's order: Bling (the second attachments on the primary and the
+  secondary need it), One Man Army (listed; a class picked mid-life always comes in on the spot, as GTA has no respawn rhythm), Cold-Blooded (hostile helicopter and plane crews cannot see you),
+  Ninja (the player makes no noise), Scrambler (GTA adaptation: hostiles cannot spot you from beyond 30 m) and
+  SitRep (explosives lying within 40 m get a marker over them).
+- MW2's Blast Shield as the class's equipment: G / RB puts it on and off (MW2's sounds); on, explosions do 45%
+  of their damage (MW2's own perk_blastShield, read from its scripts).
+- MW2's Tactical Insertion as the class's equipment: G / RB sets a flare down at your feet, one a life, and the
+  next life starts at it (the flare is spent).
+- MW2's weapon swap: at a fallen enemy, hold F (keyboard) to take the MW2 gun that matches the one he carried in
+  place of the class's primary, bare of attachments, until the player dies (a tap is still the knife; at a
+  vehicle F still gets in).
+- MW2's factions on the class screen (B): a FACTION row picks the soldier's faction (Task Force 141, Rangers,
+  SEALs, Militia, OpFor, Spetsnaz) per class, and his body follows the class's guns as MW2 dresses a player
+  (SMG, LMG, sniper, riot; an assault rifle with a shotgun secondary wears the shotgun body), on the class
+  screen and in third person. The setup imports every faction's soldiers the zones hold
+  (`viewmodels/soldiers.txt`); run it again to get them.
+- MW2's third person with MW2's soldier (`ThirdPersonModel`, on by default): GTA's character and its gun are
+  hidden and MW2's soldier stands in their place, posed by MW2's third-person animation with the class's gun
+  (attachments and camo), drawn with GTA's camera and hidden behind walls, cars and people through GTA's own
+  scene depth. Final Stand now leaves no gun on screen, and Copycat's stolen gun comes without the class's
+  attachments. The switch between first and third person never shows GTA's character in between (the MW2
+  driver keeps the ped hidden for him), and with `ViewmodelLight=2` MW2's gun and soldier are lit from GTA's
+  sun's side and darken in the shade of buildings, trees and cars.
+  MW2's soldier is placed from MW2's own movement and camera of the same frame (no more sway against the
+  camera, sticking to GTA's ground or lagging behind a fall).
+  His legs turn as MW2's do: into a diagonal run under a torso still facing the view, and, standing, they stay
+  planted while the view turns until it has turned past MW2's swing tolerance (through tag_origin and the back
+  controllers, `codv-engine/src/legs.rs`).
+- MW2's soldier leans with CODV's lean in third person (MW2's lean controllers on his torso), and carries the
+  Riot Shield as MW2 does: on the left arm when it is out, on his back while another gun is.
+- Dead or dying in third person, GTA's own body falls in his place (MW2's soldier no longer vanishes with it).
+- MW2's soldier casts his own shadow in third person (`SoldierShadow`, on by default): a shadow map of him seen
+  from GTA's sun, laid over GTA's own depth, so it falls on any ground (slopes, steps, walls, roofs) with a soft
+  edge, and fades in the shade.
+- Prone in third person, MW2's soldier lies along the ground's slope (along and across him) instead of level
+  over it.
+- VerboseLog adds the soldier's animation and rate once a second and what holds the player when he pushes
+  without moving.
+- MW2's view bob in first person: the eye rises and falls with every step and sways with the stride (larger
+  sprinting, smaller crouched, none scoped), and dips on a landing and comes back, as MW2's camera does, so the
+  view no longer glides over the ground.
+- MW2's Create a Class screen, MW2's own (B, or Back + X on a controller; `ClassKey`, `ClassChord`): MW2's menu
+  background, layout, fonts, names and descriptions, with the pictures of your guns, their attachments, your
+  equipment, special grenade and perks. Each pick opens MW2's popup with the choices: the guns by group (Assault
+  Rifles, SMGs...) with MW2's picture and bars of the one under the cursor, then its attachments, the first and the
+  second; the perks with their Pro. Up / Down move, Enter / A / Right pick, Esc / B / Left go back. Your primary
+  and secondary with their attachments, the lethal and tactical and the perks left the settings menu, which keeps
+  the rest (random guns, weapon sets, ammo, damage...); your saved picks are the same INI keys. **Run the setup
+  again** for it: it now also imports MW2's Create a Class art, names and pictures (your settings are kept).
+- MW2's perks, one per tier as in MW2's create-a-class, each with its Pro (Create a Class, `Perk1` .. `Perk3`, none by
+  default): Marathon (unlimited sprint, faster climbing) or Sleight of Hand (reloads in half the time, faster
+  aiming); Lightweight (faster moving, aiming sooner after a sprint); Commando (the knife reaches as far as MW2's
+  lunge) or Steady Aim (tighter hip fire, a longer held breath). MW2's own code reads them, with MW2's numbers.
+- The Create a Class screen shows MW2's soldier where you stand, holding the gun under the cursor (MW2's own
+  model of it) in MW2's stand pose, the world dimmed behind MW2's menu, as in MW2 Remastered (in a vehicle, in
+  front of MW2's menu backdrop). "Class screen pose" in the menu (`ClassPose` in the INI) picks who poses: MW2's
+  soldier (1, default), your GTA character with GTA's gun (2, on foot only), or nobody (0). Run the setup again
+  for the soldier.
+- MW2's camouflages for the primary: the Create a Class screen asks for one after the attachments, as MW2 does
+  (Woodland, Desert, Arctic, Digital, Urban, Red Tiger, Blue Tiger, Fall), and the gun wears it in your hands and
+  on the class screen's soldier, with MW2's own camouflage skins. MW2's paint detail now shows on every gun.
+  `Camo` in the INI (`Class2Camo` .. `Class5Camo` for the other classes). Run the setup again.
+- The attachment list shows what each attachment does to the gun's bars, in yellow, as MW2 does (the ACOG's range,
+  the grip's accuracy, the silencer's lost range ...), from MW2's attachment table.
+- The Create a Class screen picks the guns on keys 3 and 5 too, on two rows under the secondary, each class its
+  own: the sniper rifle with its attachments and camouflage (as the primary's), the launcher (MW2's launchers are
+  in the secondary's list too, as in MW2). The soldier holds the row's gun; the panel's last lines show them.
+- MW2's deathstreaks, a slot under the perks on the Create a Class screen: Copycat (4 deaths in a row without a
+  kill: the next life with your killer's gun), Painkiller (3: hits land a third as hard for 10 s after the spawn),
+  Martyrdom (4: a live grenade dropped where you die), Final Stand (4: the wound that would kill puts you on the
+  ground without a weapon, and back up after 20 s). MW2's splash when a life starts with one. Run the setup again.
+- Rename your classes: R (or the pad's X) on MW2's list of classes opens GTA's keyboard; `Class1Name`..`Class5Name`
+  in the INI.
+- The class screen's soldier holds the gun with its attachments (sights, silencer, grenade launcher ...), and an
+  akimbo pair in both hands.
+- MW2's five custom classes: the Create a Class screen opens on the equipped class; Esc / B there shows MW2's
+  list (Custom Class 1 to 5, the class under the cursor pictured on the right), where picking one equips it and
+  opens it to edit. Each keeps its own guns, attachments, equipment and perks; your current picks are Custom
+  Class 1.
+- More of MW2's perks, with MW2's numbers: Scavenger (kills give ammo even with the setting off; Pro: you spawn
+  with max ammo), Stopping Power (your bullets do 40% more; Pro: 40% more on vehicles too), Hardline (every
+  killstreak one kill sooner) and Danger Close (your grenades, C4, Claymores and Stinger / Javelin missiles do 40%
+  more; Pro: the killstreaks' blasts twice as much). GTA's own rockets and the grenade launcher's grenades keep
+  their damage.
+- MW2's Last Stand (perk 3): a shot that would kill drops you to the ground with your handgun or machine pistol
+  (its max ammo) for 10 seconds, crawling, with MW2's splash; any hit then, or the 10 seconds, and it is over.
+  Its Pro keeps your equipment in hand. As in MW2, a blast, a fire or a melee hit kills outright. While the perk
+  waits, GTA's health bar shows a little more than your health (CODV keeps a reserve under it). **Run the setup
+  again** for its sound.
+
 ## [0.7.0] - 2026-11-30
 
 Runtime ABI 10, unchanged (new optional exports `cv_mw2_gun_attachments`, `cv_mw2_melee_damage` and
@@ -68,6 +177,11 @@ models, and reads the current Steam build of MW2 (your `CodVLegacy.ini` settings
   Killstreaks menu, `GunshipAircraft` (on by default).
 
 ### Fixed
+- The Key 3 sniper's attachments and camouflage, the Key 5 launcher and the soldier's faction were read as
+  killstreak kill counts (their option ids overlapped those) and never applied; they now have their own ids.
+- Back in first person after third person, the gun is no longer cut by MW2's soldier's depth test, and it
+  now takes GTA's sun light as the soldier does.
+- MW2's soldier no longer blinks out while a grenade or a knife is thrown in third person.
 - No MW2 sounds with the current Steam build of MW2 (setup said "0 files"), and only part of its muzzle
   flashes: its zones use the x64 layout, which the sound and effect readers did not follow (models and the
   HUD already did). Both layouts now read the same sounds and effects. Run the setup again.
@@ -365,7 +479,8 @@ First public release. Runtime ABI 10.
 - CODV's own missiles have no in-flight sound yet.
 - GTA V Enhanced and GTA Online are not supported.
 
-[Unreleased]: https://github.com/PurpleDarkO/CODV/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/PurpleDarkO/CODV/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/PurpleDarkO/CODV/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/PurpleDarkO/CODV/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/PurpleDarkO/CODV/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/PurpleDarkO/CODV/compare/v0.4.0...v0.5.0

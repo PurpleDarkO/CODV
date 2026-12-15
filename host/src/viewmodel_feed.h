@@ -28,6 +28,8 @@ struct Input {
     float cgFov = 65.0f;        // MW2 cg_fov (horizontal degrees at 4:3)
     float key = 1.0f, ambient = 0.35f;
     bool scene = true;          // the scene behind the gun lights it too (ViewmodelLight=2)
+    bool sun = false;           // the key light from GTA's sun (sun_light.h), not the fixed one
+    float sunView[3] = {};      // to the sun, the camera's view space
     float keepOut[4] = {};      // GTA's radar: a box of the screen the gun stays out of (vmrender::Frame)
     float keepOutAlpha = 0.18f; // how much of the gun shows there
     heartbeat::Screen tracker;  // the heartbeat sensor's display

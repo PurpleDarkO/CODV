@@ -22,6 +22,9 @@ struct Settings {
     mw2input::Settings input;
     float fov = 65.0f;     // MW2 cg_fov
     bool showBody = false; // draw the player's own ped and gun (the MW2 view model replaces them)
+    // MW2's soldier's own shadow in third person (SoldierShadow; GTA's transparent ped casts none).
+    bool ownShadow = true;
+    float viewBob = 0.35f; // MW2's first-person view bob and landing dip, scaled (ViewBob; 1: MW2's own)
     // F4b: MW2's third-person camera (cg_thirdPerson), toggled with GTA's camera key (V / Back).
     bool thirdPerson = false;
     // The key that flips it (C / Back) and GTA's camera key in a vehicle (V): off by default, the view
@@ -62,6 +65,35 @@ public:
     // F5c: a killstreak's camera takes over (true) or gives the view back to MW2's eye (false);
     // the player stays frozen where it is meanwhile.
     void Suspend(bool on);
+    // The Create-a-Class pose shows the player: the body hidden in MW2's first person comes back (the next frame
+    // MW2's eye has the view, it is hidden again).
+    void Reveal(Ped player) { SetHidden(player, hiddenGun_, false); }
+    // MW2's soldier stands in the ped's place in third person (world_soldier.h): the ped and its gun stay hidden
+    // there too, from the very frame the camera turns, so GTA's character never shows between the two.
+    void SetWorldBody(bool on) { worldBody_ = on; }
+    void SetShadowless(Ped player, Entity gun, bool on);
+    // A fallen enemy's gun within reach (weapon_pickup.h): F held then swaps for it, a tap is still the knife.
+    void SetPickupNear(bool on) { pickupNear_ = on; }
+    // F was held for the swap since the last call.
+    bool TakePickup() {
+        const bool asked = pickupAsked_;
+        pickupAsked_ = false;
+        return asked;
+    }
+    // MW2's own third-person view this frame, as the camera was just set: the player's feet and heading (GTA
+    // world) and the camera's position, rotation (pitch, roll, heading) and vertical FOV. MW2's soldier is placed
+    // from these rather than from the ped and the rendered camera, which lag a frame behind and settle on GTA's
+    // ground. False outside MW2's third person.
+    bool WorldView(float feet[3], float& heading, float cam[3], float rot[3], float& fovY, float& tilt, float& roll) const {
+        if (!cam_ || !(last_.flags & CV_MOVE_THIRD_PERSON)) return false;
+        for (int a = 0; a < 3; ++a) feet[a] = last_.position[a], cam[a] = last_.camera[a];
+        heading = last_.heading;
+        rot[0] = last_.camera_pitch, rot[1] = 0.0f, rot[2] = last_.camera_heading;
+        fovY = tpFov_;
+        tilt = proneTilt_;
+        roll = proneRoll_;
+        return true;
+    }
     // The CODV menu is open: MW2 keeps the player and the view, with no input (no move, look, fire).
     void FreezeInput(bool on) { inputFrozen_ = on; }
     // The pad's raw buttons this frame (XInput): D-pad left throws MW2's special grenade on a pad.
@@ -194,6 +226,13 @@ private:
     int interactMisses_ = 0;     // E held outside a shop (the log, the first few)
     bool altPadHeld_ = false; // D-pad down held last frame (the underbarrel switch fires on the press)
     bool hidden_ = false;
+    bool worldBody_ = false;
+    bool pickupNear_ = false, pickupAsked_ = false;
+    bool shadowless_ = false; // the ped made invisible (no shadow of its own) under MW2's soldier
+    Entity shadowlessGun_ = 0;
+    float tpFov_ = 51.0f; // MW2's third-person camera's vertical FOV
+    float proneRoll_ = 0.0f; // prone: the ground's slope across him (left up positive)
+    float proneTilt_ = 0.0f; // prone: the ground's pitch along the heading (degrees, eased; WorldView)
     Entity hiddenGun_ = 0;
     // The debug panel.
     struct Event {

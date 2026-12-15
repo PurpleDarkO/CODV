@@ -178,6 +178,25 @@ pub fn is_primary(base: &str) -> bool {
     base == "riotshield" || MENU_GUNS.iter().position(|&b| b == base).is_some_and(|i| i < MENU_PRIMARIES)
 }
 
+/// MW2's weapon class (statsTable's `weapon_*`) of a MENU_GUNS base name, from its place in MW2's class order.
+pub fn weapon_class(base: &str) -> &'static str {
+    if base == "riotshield" {
+        return "weapon_riot";
+    }
+    match MENU_GUNS.iter().position(|&b| b == base) {
+        Some(i) if i < MENU_SMGS => "weapon_assault",
+        Some(i) if i < MENU_LMGS => "weapon_smg",
+        Some(i) if i < MENU_SNIPERS => "weapon_lmg",
+        Some(i) if i < MENU_PRIMARIES => "weapon_sniper",
+        Some(i) if i < MENU_MACHINE_PISTOLS_AT => "weapon_shotgun",
+        Some(i) if i < MENU_HANDGUNS => "weapon_machine_pistol",
+        Some(_) => "weapon_pistol",
+        None => "",
+    }
+}
+/// Where the machine pistols start (MENU_MACHINE_PISTOLS, for weapon_class).
+const MENU_MACHINE_PISTOLS_AT: usize = 29;
+
 /// A found-guns run (CV_SUPPLY_SCARCE until CV_OPT_SCARCE goes off): the loadout is what the player found, not
 /// what the options ask for. Holds what the options had set, put back when the run ends, and the grenades
 /// carried across a pause.
@@ -203,9 +222,19 @@ const SET_SNIPERS: usize = 2;
 pub const FRAG: &str = "frag_grenade_mp";
 /// What the frag button can carry (CV_OPT_LETHAL's index): MW2's frag, or the Semtex, the C4 or the
 /// Claymore (codv_engine::arms::EQUIPMENT), each thrown with its own animation.
-pub const LETHALS: [&str; 5] = [FRAG, "semtex_mp", "c4_mp", "claymore_mp", "throwingknife_mp"];
+/// The last two, MW2's Tactical Insertion and Blast Shield (their Create-a-Class names, _class.gsc), are the
+/// host's: never carried as a grenade (set_lethal refuses them).
+pub const LETHALS: [&str; 7] = [
+    FRAG,
+    "semtex_mp",
+    "c4_mp",
+    "claymore_mp",
+    "throwingknife_mp",
+    "specialty_tacticalinsertion",
+    "specialty_blastshield",
+];
 /// The HUD's label for each.
-const LETHAL_LABELS: [&str; 5] = ["FRAG", "SEMTEX", "C4", "CLAYMORE", "KNIFE"];
+const LETHAL_LABELS: [&str; 7] = ["FRAG", "SEMTEX", "C4", "CLAYMORE", "KNIFE", "TAC INSERT", "BLAST SHIELD"];
 /// MW2's special grenades on the smoke button (CV_OPT_TACTICAL's index - 1; 0: none).
 pub use codv_engine::arms::TACTICALS;
 /// How many special grenades are carried (MW2's two flashbangs or stuns; the smoke too, CODV's).
@@ -225,6 +254,8 @@ const BUTTON_FRAG: u32 = 0x4000;
 const BUTTON_THROW: u32 = 0x80000;
 /// MW2's weapon type of the Riot Shield (weapon_iw4::WEAPTYPE_SHIELD).
 const WEAPTYPE_SHIELD: i32 = 3;
+/// MW2's weapon class of the sidearms (weapon_iw4's WEAPCLASS_PISTOL): the handguns and machine pistols.
+const WEAPCLASS_PISTOL: i32 = 5;
 
 /// What the trigger does (CS-style number keys): the gun, the knife, the frag.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -301,6 +332,8 @@ pub struct Arms {
     pub damage_scale: f32,
     /// Spare rounds times this (AmmoScale; MW2 is 1) and frags carried.
     pub ammo_scale: f32,
+    /// MW2's Bandolier (Scavenger Pro, CV_OPT_PERK1): the guns spawn with their max ammo.
+    bandolier: bool,
     pub frags: i32,
     /// LETHALS' index on the frag button (CV_OPT_LETHAL).
     pub lethal: usize,
@@ -313,7 +346,11 @@ pub struct Arms {
     /// xorshift state for random loadouts.
     rng: u32,
     /// The attachments asked for, primary [0] and secondary [1], two each (0 none, 1.. ATTACHMENTS).
-    attach: [[usize; 2]; 2],
+    attach: [[usize; 2]; 3],
+    /// The primary's camouflage (0 none, 1.. codv_mw2data::viewmodels::CAMOS; MW2's secondaries have none).
+    pub camo: usize,
+    /// Key 3's sniper rifle's camouflage.
+    pub sniper_camo: usize,
     /// MW2's Riot Shield is the primary picked (with weapon sets it leads key 3; it takes no attachment).
     shield_picked: bool,
     /// CODV's weapon sets: the loadout is SETS groups back to back (`set_len` guns each), a number
@@ -325,6 +362,13 @@ pub struct Arms {
     /// The loadout index asked for last, and each group's last one.
     selected: usize,
     set_last: [usize; SETS],
+    /// Weapon sets: which of each key's guns the class menu edits, per slot (0 primary, 1 secondary, 2 key 3,
+    /// 3 key 5; 0 the key's first, the class's own; CV_OPT_SET_EDIT).
+    pub edit_pos: [usize; 4],
+    /// A loadout index to raise at the next step (CV_OPT_APPLY_NOW).
+    raise: Option<usize>,
+    /// For the log: what the last apply-now did (taken by the runtime after the step).
+    pub raise_note: Option<String>,
     /// Table row index by weapon name (the HUD's per-weapon facts).
     rows: std::collections::HashMap<String, usize>,
     /// The weapon the view shows after the last tick (the grenade mid-throw).
@@ -429,7 +473,9 @@ impl Arms {
         let damage_scale = config.get("damage_scale").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.1, 10.0) as f32;
         let ammo_scale = config.get("ammo_scale").and_then(Value::as_f64).unwrap_or(3.0).clamp(0.0, 20.0) as f32;
         let frags = config.get("frags").and_then(Value::as_f64).unwrap_or(2.0).clamp(0.0, 20.0) as i32;
-        let menu: Vec<u32> = MENU_GUNS.iter().filter_map(|b| arsenal.id(&format!("{b}_mp"))).collect();
+        // The menu: the base guns, then the launchers (key 5's; MW2's secondaries too).
+        let menu: Vec<u32> =
+            MENU_GUNS.iter().chain(MENU_LAUNCHERS).filter_map(|b| arsenal.id(&format!("{b}_mp"))).collect();
         let names: Vec<&str> = loadout.iter().filter_map(|&id| arsenal.gun(id)).map(|g| g.name.as_str()).collect();
         let summary = format!(
             "mw2: {} guns from {} ({} refused); loadout {}; damage x{damage_scale}; spare rounds x{ammo_scale}; {frags} {}; {} guns in the menu",
@@ -452,6 +498,7 @@ impl Arms {
             labels,
             damage_scale,
             ammo_scale,
+            bandolier: false,
             frags,
             lethal: 0,
             tactical: 0,
@@ -463,13 +510,18 @@ impl Arms {
             hits: 0,
             kills: 0,
             rng,
-            attach: [[0; 2]; 2],
+            attach: [[0; 2]; 3],
+            camo: 0,
+            sniper_camo: 0,
             shield_picked: false,
             sets: false,
             reload_sprint: false,
             set_len: [0; SETS],
             selected: 0,
             set_last: [0; SETS],
+            edit_pos: [0; 4],
+            raise: None,
+            raise_note: None,
             last: None,
             equipped: 0,
             reload_total: 0,
@@ -484,7 +536,9 @@ impl Arms {
     /// The gunner, created with the loadout the first time it is needed.
     pub fn gunner(&mut self) -> &mut Gunner {
         if self.gunner.is_none() {
-            let mut g = Gunner::new(&self.arsenal, &self.loadout).with_reserve_scale(&self.arsenal, self.ammo_scale);
+            let mut g = Gunner::new(&self.arsenal, &self.loadout)
+                .with_bandolier(self.bandolier)
+                .with_reserve_scale(&self.arsenal, self.ammo_scale);
             let kept = self.kept.take();
             g = match self.found.as_ref() {
                 // A found-guns run: only what was found. Anew (a new life), each gun has its magazine and one
@@ -520,6 +574,26 @@ impl Arms {
     /// held weapon's facts into the player's context.
     pub fn before_step(&mut self, player: &mut codv_engine::Mw2Player, request: u32) {
         self.gunner();
+        // The menu's apply-now: the edited gun up at once (as a number key would raise it).
+        if let Some(i) = self.raise.take() {
+            self.selected = i;
+            if let Some(s) = self.set_of(i) {
+                self.set_last[s] = i - self.set_start(s);
+            }
+            self.hand = Hand::Gun;
+            let ids = self.gunner.as_mut().map(|g| {
+                g.select(i);
+                (g.wanted(), g.held())
+            });
+            if let Some((want, held)) = ids {
+                let name = |id: u32| self.arsenal.gun(id).map_or_else(|| "nothing".to_owned(), |g| g.name.clone());
+                self.raise_note = Some(format!(
+                    "mw2: apply now: place {i} -> {} (holding {}, request {request})",
+                    name(want),
+                    name(held)
+                ));
+            }
+        }
         let pick = match request {
             n if self.sets && (2..REQUEST_KNIFE).contains(&n) => self.set_pick((n - 2) as usize),
             1 if self.sets => {
@@ -590,6 +664,53 @@ impl Arms {
             .get(self.selected)
             .and_then(|&id| self.arsenal.gun(id))
             .map_or_else(String::new, |g| g.name.clone())
+    }
+
+    /// The loadout place the class menu edits for slot `slot` (weapon sets: its group's gun at `edit_pos`).
+    fn edit_place(&self, slot: usize) -> usize {
+        if !self.sets {
+            return slot;
+        }
+        let len = self.set_len.get(slot).copied().unwrap_or(0);
+        let pos = self.edit_pos.get(slot).copied().unwrap_or(0);
+        self.set_start(slot) + pos.min(len.saturating_sub(1))
+    }
+
+    /// Weapon sets: the gun at place `pos` of slot `slot`'s key as the menu's (menu gun index, attachment values
+    /// 1.. ATTACHMENTS or 0); None without one.
+    /// One gun per key: place 0 is the key's gun (random guns included).
+    pub fn set_gun(&self, slot: usize, pos: usize) -> Option<(usize, [usize; 2])> {
+        let at = if self.sets {
+            if pos >= self.set_len.get(slot).copied().unwrap_or(0) {
+                return None;
+            }
+            self.set_start(slot) + pos
+        } else if pos == 0 && slot < 4 {
+            slot
+        } else {
+            return None;
+        };
+        let id = *self.loadout.get(at)?;
+        let name = &self.arsenal.gun(id)?.name;
+        let base = base_name(name);
+        let index = self.menu.iter().position(|&m| self.arsenal.gun(m).is_some_and(|g| base_name(&g.name) == base))?;
+        let mut values = [0; 2];
+        for (k, part) in attachment_parts(base, name).unwrap_or_default().into_iter().take(2).enumerate() {
+            values[k] = ATTACHMENTS.iter().position(|a| *a == part).map_or(0, |i| i + 1);
+        }
+        Some((index, values))
+    }
+
+    /// The menu's apply-now: the gun the class menu edits for `slot` (0..3, keys 1, 2, 3, 5) raised now.
+    /// The gun's name, None when there is none to raise.
+    pub fn raise_slot(&mut self, slot: usize) -> Option<String> {
+        if self.found.is_some() || (self.sets && self.set_len.get(slot).is_none_or(|&l| l == 0)) {
+            return None;
+        }
+        let at = self.edit_place(slot);
+        let id = *self.loadout.get(at)?;
+        self.raise = Some(at);
+        self.arsenal.gun(id).map(|g| g.name.clone())
     }
 
     /// Where group `s` starts in the loadout (weapon sets).
@@ -723,11 +844,11 @@ impl Arms {
         id
     }
 
-    /// Attachment `which` (0, 1) of slot `slot` (0 primary, 1 secondary) to `value` (0 none, 1..
+    /// Attachment `which` (0, 1) of slot `slot` (0 primary, 1 secondary, 2 key 3's sniper rifle) to `value` (0 none, 1..
     /// ATTACHMENTS): the slot's gun becomes its MW2 variant with them. The gun's name now, None when
     /// the arguments are out of range or the slot is empty.
     pub fn set_attachment(&mut self, slot: usize, which: usize, value: usize) -> Option<String> {
-        if slot > 1 || which > 1 || value > ATTACHMENTS.len() {
+        if slot > 2 || which > 1 || value > ATTACHMENTS.len() {
             return None;
         }
         if self.found.is_some() {
@@ -745,7 +866,7 @@ impl Arms {
                 .and_then(|&id| self.arsenal.gun(id))
                 .map(|g| g.name.clone());
         }
-        let at = if self.sets { self.set_start(slot) } else { slot };
+        let at = self.edit_place(slot);
         if self.attach[slot][which] == value {
             // Unchanged (the options applied again): the gun keeps what it has, a random gun its random
             // attachments.
@@ -753,14 +874,10 @@ impl Arms {
             return self.arsenal.gun(id).map(|g| g.name.clone());
         }
         self.attach[slot][which] = value;
-        let at = if self.sets {
-            if self.set_len[slot] == 0 {
-                return None;
-            }
-            self.set_start(slot)
-        } else {
-            slot
-        };
+        if self.sets && self.set_len[slot] == 0 {
+            return None;
+        }
+        let at = self.edit_place(slot);
         let current = *self.loadout.get(at)?;
         let id = self.dressed(slot, current);
         if id != current {
@@ -772,12 +889,15 @@ impl Arms {
 
     /// The attachments menu gun `index` takes on its own in the player's MW2: bit `k` for ATTACHMENTS[k - 1]
     /// (`base_attachment_mp` imported); 0 for no such gun.
-    pub fn menu_attachments(&self, index: usize) -> u32 {
+    /// With `with` (1.. ATTACHMENTS) already on it: the second attachments MW2 pairs with it (the variant
+    /// `base_a_b_mp` exists, as MW2's attachment combos allow: no two sights, no grenade launcher with a grip).
+    pub fn menu_attachments(&self, index: usize, with: usize) -> u32 {
         let Some(gun) = self.menu.get(index).and_then(|&id| self.arsenal.gun(id)) else { return 0 };
         let base = base_name(&gun.name);
+        let first = with.checked_sub(1).and_then(|k| ATTACHMENTS.get(k)).copied().unwrap_or("");
         let mut mask = 0u32;
         for (k, &a) in ATTACHMENTS.iter().enumerate() {
-            if self.arsenal.id(&variant_name(base, &[a])).is_some() {
+            if a != first && self.arsenal.id(&variant_name(base, &[first, a])).is_some() {
                 mask |= 1 << (k + 1);
             }
         }
@@ -811,7 +931,7 @@ impl Arms {
             return true; // a found-guns run: the guns are the ones found
         }
         let Some(&id) = self.menu.get(index) else { return false };
-        let id = if slot < 2 { self.dressed(slot, id) } else { id };
+        let id = if slot < 3 { self.dressed(slot, id) } else { id };
         if slot == 0 {
             self.shield_picked = self.is_shield(id);
         }
@@ -824,7 +944,8 @@ impl Arms {
             }
             // A gun picked again: a shield left leading key 3 gives its place back to a sniper rifle.
             let mut changed = slot == 0 && !self.shield_picked && self.shield_off_snipers();
-            let at = self.set_start(group);
+            // The gun the menu edits: the key's first (the class's), or the one picked with CV_OPT_SET_EDIT.
+            let at = if group == slot { self.edit_place(group) } else { self.set_start(group) };
             if self.loadout[at] != id {
                 if let Some(j) = self.loadout.iter().position(|&x| x == id) {
                     self.loadout.swap(at, j);
@@ -978,6 +1099,22 @@ impl Arms {
         self.rows.get(name).and_then(|&i| self.table.weapons.get(i))
     }
 
+    /// The camouflage gun `id` wears: the primary's or key 3's sniper rifle's (their loadout places), none on any
+    /// other gun.
+    pub fn camo_for(&self, id: u32) -> usize {
+        if self.found.is_some() {
+            return 0;
+        }
+        let place = |slot: usize| if self.sets { self.set_start(slot) } else { slot };
+        if self.loadout.get(place(0)) == Some(&id) {
+            self.camo
+        } else if self.loadout.get(place(2)) == Some(&id) {
+            self.sniper_camo
+        } else {
+            0
+        }
+    }
+
     /// The loadout's gun names: primary, secondary, sniper, launcher ("" none); with weapon
     /// sets, each group's first gun.
     pub fn loadout_names(&self) -> [String; 4] {
@@ -1050,7 +1187,7 @@ impl Arms {
     /// player's MW2 import lacks it (the frag stays).
     pub fn set_lethal(&mut self, index: usize) -> bool {
         let Some(&name) = LETHALS.get(index) else { return false };
-        if self.arsenal.offhand_id(name).is_none() {
+        if name.starts_with("specialty_") || self.arsenal.offhand_id(name).is_none() {
             return false;
         }
         self.lethal = index;
@@ -1084,6 +1221,37 @@ impl Arms {
                     self.frags,
                 ));
             }
+        }
+    }
+
+    /// MW2's Last Stand (_damage.gsc PlayerLastStand): the sidearm carried in hand with its max ammo (the
+    /// switch takes MW2's drop and raise). False without one: the gun in hand stays.
+    pub fn last_stand_sidearm(&mut self) -> bool {
+        self.gunner();
+        let arsenal = &self.arsenal;
+        let Some(i) =
+            self.loadout.iter().position(|&id| arsenal.gun(id).is_some_and(|g| g.facts.weap_class == WEAPCLASS_PISTOL))
+        else {
+            return false;
+        };
+        self.hand = Hand::Gun;
+        self.selected = i;
+        if let Some(g) = self.gunner.as_mut() {
+            g.select(i);
+            g.give_max_ammo(&self.arsenal, i);
+        }
+        true
+    }
+
+    /// MW2's Bandolier (Scavenger Pro) picked or dropped: the guns spawn with their max ammo; picked, the
+    /// carried guns top up now.
+    pub fn set_bandolier(&mut self, on: bool) {
+        if self.bandolier == on {
+            return;
+        }
+        self.bandolier = on;
+        if let Some(g) = self.gunner.as_mut() {
+            g.set_bandolier(&self.arsenal, on);
         }
     }
 
@@ -1219,7 +1387,9 @@ impl Arms {
         };
         self.loadout.insert(slot.min(self.loadout.len()), gun);
         self.set_len[group] += 1;
-        let mut g = Gunner::new(&self.arsenal, &self.loadout).with_reserve_scale(&self.arsenal, self.ammo_scale);
+        let mut g = Gunner::new(&self.arsenal, &self.loadout)
+            .with_bandolier(self.bandolier)
+            .with_reserve_scale(&self.arsenal, self.ammo_scale);
         g.scarce(&self.arsenal);
         g = g.with_frags(&self.arsenal, self.lethal_name(), frags).with_tacticals(
             &self.arsenal,

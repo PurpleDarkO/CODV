@@ -22,6 +22,13 @@ pub struct Character {
     pose: Vec<[f32; 16]>,
     melee_event: u8,
     error_logged: bool,
+    /// The animations last logged and the time since the last line (ms).
+    logged_anims: (String, String),
+    log_ms: i32,
+    /// VerboseLog: the animation lines above are written.
+    pub verbose: bool,
+    /// Events the host reported since the last tick (event::PAIN when the player is hurt).
+    pub pending: Vec<u8>,
 }
 
 /// GTA ped skeleton JSON (host probe::SkeletonJson): bones with name,
@@ -78,6 +85,10 @@ impl Character {
                     pose: Vec::new(),
                     melee_event,
                     error_logged: false,
+                    logged_anims: Default::default(),
+                    log_ms: 0,
+                    verbose: false,
+                    pending: Vec::new(),
                 })
             }
             Err(e) => {
@@ -127,7 +138,22 @@ impl Character {
                 events.push(self.melee_event);
             }
         }
+        events.append(&mut self.pending);
         body.tick(player, gun, &events, dt);
+        // The log: each change of animation, and the legs' rate once a second while moving (what the soldier
+        // plays, how fast he moves and how fast the clip runs: a slide is a rate far off the speed).
+        let (legs, torso) = body.playing();
+        let speed = (player.ps.velocity[0].powi(2) + player.ps.velocity[1].powi(2)).sqrt();
+        self.log_ms += (dt * 1000.0) as i32;
+        let changed = self.logged_anims.0 != legs || self.logged_anims.1 != torso;
+        if self.verbose && (changed || (speed > 1.0 && self.log_ms >= 1000)) {
+            let (clip_speed, rate) = body.legs_rate();
+            log(&format!(
+                "mw2: body legs {legs} torso {torso}: speed {speed:.0} u/s, clip {clip_speed:.0} u/s, rate {rate:.2}"
+            ));
+            self.logged_anims = (legs.to_owned(), torso.to_owned());
+            self.log_ms = 0;
+        }
         if let Some(e) = &body.error
             && !self.error_logged
         {
@@ -140,6 +166,12 @@ impl Character {
                 None => self.pose.clear(),
             }
         }
+    }
+
+    /// This tick's pose on `dobj` (MW2's soldier with his head and gun: `codv_engine::soldier`), in MW2's model
+    /// space; None before the first tick.
+    pub fn pose_on(&self, player: &Mw2Player, dobj: &xmodel_runtime::DObj) -> Option<Vec<glam::Mat4>> {
+        self.body.as_ref().map(|b| b.pose_on(player, dobj))
     }
 
     pub fn pose(&self) -> &[[f32; 16]] {

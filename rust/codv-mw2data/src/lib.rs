@@ -2,6 +2,7 @@
 //! weapons' definitions read from their fastfiles with iw4L's retail zone
 //! loader (`fastfile_iw4`) and written as CODV's weapon table (`table`).
 //! Runs on the player's machine at setup; no MW2 data is part of CODV.
+pub mod cac;
 #[cfg(feature = "import")]
 pub mod hud;
 pub mod hudfile;
@@ -9,6 +10,7 @@ pub mod hudfile;
 pub mod iwd;
 pub mod killstreaks;
 pub mod playeranim;
+pub mod skins;
 #[cfg(feature = "import")]
 pub mod sounds;
 pub mod table;
@@ -128,6 +130,43 @@ pub struct ViewmodelSummary {
     pub body_zone: String,
     pub body_anims: usize,
     pub body_error: Option<String>,
+    /// The Create-a-Class soldier (`soldier_body` / `soldier_head` in `viewmodels/models`): its body and
+    /// head, and the guns given their world model (`world_model`) and stand pose (`pose_anim`).
+    pub soldier: String,
+    /// Every faction's soldiers written (viewmodels/soldiers.txt).
+    pub soldiers: usize,
+    pub world_models: usize,
+    /// Camouflage skins written (first person and world).
+    pub camos: usize,
+}
+
+/// The Create-a-Class soldier's head (the body is BODY_MODEL's; another head when the zone has not this one).
+pub const SOLDIER_HEAD: &str = "head_tf141_desert_a";
+
+/// MW2's standing poses (common_mp.ff, `pb_stand_alert*`): what the Create-a-Class soldier holds each gun with.
+pub const POSE_ANIMS: [&str; 6] = [
+    "pb_stand_alert",
+    "pb_stand_alert_pistol",
+    "pb_stand_alert_mg",
+    "pb_stand_alert_rpg",
+    "pb_stand_alert_shield",
+    "pb_stand_alert_akimbo",
+];
+
+/// The stand pose a soldier holds `row`'s gun with (MW2's playeranim picks by the weapon's class).
+pub fn pose_anim(row: &table::Row) -> &'static str {
+    if is_riot_shield(row) {
+        POSE_ANIMS[4]
+    } else if row.name.contains("akimbo") {
+        POSE_ANIMS[5]
+    } else {
+        match row.i("weap_class") {
+            5 => POSE_ANIMS[1], // WEAPCLASS_PISTOL
+            2 => POSE_ANIMS[2], // WEAPCLASS_MG
+            7 => POSE_ANIMS[3], // WEAPCLASS_ROCKETLAUNCHER
+            _ => POSE_ANIMS[0],
+        }
+    }
 }
 
 /// The soldier whose skeleton the character animations are retargeted from,
@@ -176,6 +215,8 @@ pub fn import_viewmodels(
     let mut want_anims = BTreeSet::new();
     let mut want_images = BTreeSet::new();
     let mut want_effects = BTreeSet::new();
+    // Camouflage models: their materials alone (the gun's surfaces with other materials), `<name>.cvm`.
+    let mut want_skins = BTreeSet::new();
     let mut summary = ViewmodelSummary { skipped_models: found.skipped.len(), ..Default::default() };
     let underbarrel = underbarrel_names(table);
     // Guns, the thrown frag-class grenades, CODV's equipment on the frag button and the special grenades on
@@ -274,6 +315,31 @@ pub fn import_viewmodels(
                 }
             }
         }
+        row.strings.retain(|(k, _)| k != "world_model" && k != "pose_anim" && !k.starts_with("camo."));
+        // MW2's camouflages (camoTable's order, 1..8): each a first-person and a world skin of the gun.
+        if is_holdable_gun(row) {
+            for (i, (view, world)) in wm.camos.iter().zip(&wm.world_camos).enumerate() {
+                let have = |m: &String| !m.is_empty() && models.contains_key(m.as_str());
+                if have(view) {
+                    let world = if have(world) { world.as_str() } else { "" };
+                    row.strings.push((format!("camo.{}", i + 1), format!("{view},{world}")));
+                    want_skins.insert(view.clone());
+                    if !world.is_empty() {
+                        want_skins.insert(world.to_owned());
+                    }
+                }
+            }
+        }
+        if is_holdable_gun(row) && !wm.world.is_empty() && models.contains_key(&wm.world.to_ascii_lowercase()) {
+            let pose = pose_anim(row);
+            if found.anims.contains_key(pose) {
+                row.strings.push(("world_model".into(), wm.world.to_ascii_lowercase()));
+                row.strings.push(("pose_anim".into(), pose.to_owned()));
+                want_models.insert(wm.world.to_ascii_lowercase());
+                want_anims.insert(pose.to_owned());
+                summary.world_models += 1;
+            }
+        }
         row.strings.push(("gun_model".into(), wm.gun.clone()));
         row.strings.push(("hand_model".into(), hands.clone()));
         row.strings.push(("hide_tags".into(), wm.hide_tags.join(",")));
@@ -349,6 +415,21 @@ pub fn import_viewmodels(
         row.strings.push(("reticle_center_image".into(), img.clone()));
         want_images.insert(img);
     }
+    let mut factions = Vec::new();
+    let soldier = match import_body(mw2, &found, out) {
+        Ok((model, zone, anims, bytes, soldier, all)) => {
+            factions = all;
+            summary.body_model = model;
+            summary.body_zone = zone;
+            summary.body_anims = anims;
+            summary.bytes += bytes;
+            soldier
+        }
+        Err(e) => {
+            summary.body_error = Some(e);
+            Vec::new()
+        }
+    };
     let dir = out.join("viewmodels");
     for sub in ["models", "anims", "images", "fx"] {
         std::fs::create_dir_all(dir.join(sub)).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -360,7 +441,7 @@ pub fn import_viewmodels(
     for name in &want_models {
         let m = models[name];
         for s in &m.surfaces {
-            for img in [&s.material.color_map, &s.material.normal_map] {
+            for img in [&s.material.color_map, &s.material.normal_map, &s.material.detail_map] {
                 if !img.is_empty() && !img.starts_with('$') {
                     want_images.insert(img.to_ascii_lowercase());
                 }
@@ -369,6 +450,93 @@ pub fn import_viewmodels(
         write(dir.join("models").join(format!("{}.cvm", vm::file_stem(name))), &vm::write_model(m), &mut summary)?;
         summary.models += 1;
     }
+    for name in &want_skins {
+        let mut m = models[name].clone();
+        for s in &m.surfaces {
+            for img in [&s.material.color_map, &s.material.normal_map, &s.material.detail_map] {
+                if !img.is_empty() && !img.starts_with('$') {
+                    want_images.insert(img.to_ascii_lowercase());
+                }
+            }
+        }
+        m.vertices.clear();
+        m.indices.clear();
+        write(dir.join("models").join(format!("{}.cvm", vm::file_stem(name))), &vm::write_model(&m), &mut summary)?;
+        summary.camos += 1;
+    }
+    // The Create-a-Class soldier, under fixed names the runtime looks for (soldier_body, soldier_head).
+    let mut soldier_names = Vec::new();
+    for (stem, m) in ["soldier_body", "soldier_head"].iter().zip(&soldier) {
+        for s in &m.surfaces {
+            for img in [&s.material.color_map, &s.material.normal_map, &s.material.detail_map] {
+                if !img.is_empty() && !img.starts_with('$') {
+                    want_images.insert(img.to_ascii_lowercase());
+                }
+            }
+        }
+        write(dir.join("models").join(format!("{stem}.cvm")), &vm::write_model(m), &mut summary)?;
+        soldier_names.push(m.name.clone());
+    }
+    summary.soldier = soldier_names.join(" + ");
+    // MW2's own rules for the perks and equipment CODV takes on (Blast Shield, One Man Army, Tactical Insertion,
+    // Cold-Blooded, Ninja): every script line that names them, with the lines around it, from the player's MW2.
+    {
+        const KEYS: [&str; 8] = [
+            "blastshield",
+            "blast_shield",
+            "onemanarmy",
+            "omaclass",
+            "tacticalinsertion",
+            "flare_mp",
+            "coldblooded",
+            "heartbreaker",
+        ];
+        let mut notes = String::new();
+        let mut names: Vec<&String> = found.raw.keys().filter(|n| n.ends_with(".gsc")).collect();
+        names.sort();
+        for name in names {
+            let text = String::from_utf8_lossy(&found.raw[name]);
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let low = line.to_ascii_lowercase();
+                if KEYS.iter().any(|k| low.contains(k)) {
+                    let (a, b) = (i.saturating_sub(3), (i + 4).min(lines.len()));
+                    notes.push_str(&format!("== {name}:{}\n", i + 1));
+                    for l in &lines[a..b] {
+                        notes.push_str(l);
+                        notes.push('\n');
+                    }
+                }
+            }
+        }
+        write(dir.join("perk_notes.txt"), notes.as_bytes(), &mut summary)?;
+    }
+    // Every faction's soldiers (the B screen's faction picks them by the class's guns: skins.rs).
+    let mut table = Vec::new();
+    let mut written = std::collections::HashSet::new();
+    for (skin, body, head) in &factions {
+        for m in std::iter::once(body).chain(head.iter()) {
+            if !written.insert(m.name.clone()) {
+                continue;
+            }
+            for s in &m.surfaces {
+                for img in [&s.material.color_map, &s.material.normal_map, &s.material.detail_map] {
+                    if !img.is_empty() && !img.starts_with('$') {
+                        want_images.insert(img.to_ascii_lowercase());
+                    }
+                }
+            }
+            write(
+                dir.join("models").join(format!("{}.cvm", vm::file_stem(&m.name))),
+                &vm::write_model(m),
+                &mut summary,
+            )?;
+        }
+        table.push(skin.clone());
+    }
+    table.sort_by_key(|s| (s.faction, s.class));
+    write(dir.join("soldiers.txt"), skins::write_table(&table).as_bytes(), &mut summary)?;
+    summary.soldiers = table.len();
     for name in &want_anims {
         write(
             dir.join("anims").join(format!("{}.cva", vm::file_stem(name))),
@@ -399,15 +567,6 @@ pub fn import_viewmodels(
             Err(e) => summary.missing_images.push(e),
         }
     }
-    match import_body(mw2, &found, out) {
-        Ok((model, zone, anims, bytes)) => {
-            summary.body_model = model;
-            summary.body_zone = zone;
-            summary.body_anims = anims;
-            summary.bytes += bytes;
-        }
-        Err(e) => summary.body_error = Some(e),
-    }
     Ok(summary)
 }
 
@@ -417,11 +576,11 @@ pub fn import_viewmodels(
 /// skeleton (`skeleton.cvm`, surfaces left out: the GTA ped is what is seen).
 /// Returns the model, the zone it came from, the animation count and bytes.
 #[cfg(feature = "import")]
-fn import_body(
-    mw2: &std::path::Path,
-    found: &viewmodels::Found,
-    out: &std::path::Path,
-) -> Result<(String, String, usize, u64), String> {
+/// What import_body wrote: the skeleton's model and zone, the animations, the bytes, the Create-a-Class soldier
+/// (body, head) and every faction's soldiers.
+type BodyImport = (String, String, usize, u64, Vec<vm::Model>, Vec<(skins::Skin, vm::Model, Option<vm::Model>)>);
+
+fn import_body(mw2: &std::path::Path, found: &viewmodels::Found, out: &std::path::Path) -> Result<BodyImport, String> {
     let atr =
         found.raw.get(playeranim::MULTIPLAYER_ANIMTREE_PATH).ok_or("no animtrees/multiplayer.atr in common_mp.ff")?;
     let script = found.raw.get(playeranim::PLAYERANIM_SCRIPT_PATH).ok_or("no mp/playeranim.script in common_mp.ff")?;
@@ -442,22 +601,47 @@ fn import_body(
         candidates.extend(more);
     }
     let mut skeleton = None;
+    // Every faction's soldiers, by body name (the first zone holding one), with a head from its zone.
+    let mut all: Vec<(skins::Skin, vm::Model, Option<vm::Model>)> = Vec::new();
     for path in candidates.iter().filter(|p| p.is_file()) {
         let Ok(bytes) = std::fs::read(path) else { continue };
         let Ok(image) = zone::open(&bytes) else { continue };
         let Ok(f) = viewmodels::capture(&image) else { continue };
-        let mut bodies: Vec<vm::Model> = f.models.into_iter().filter(|m| viewmodels::is_body_model(&m.name)).collect();
+        let (mut bodies, mut heads): (Vec<vm::Model>, Vec<vm::Model>) = f
+            .models
+            .into_iter()
+            .filter(|m| viewmodels::is_body_model(&m.name) || viewmodels::is_head_model(&m.name))
+            .partition(|m| viewmodels::is_body_model(&m.name));
         if bodies.is_empty() {
             continue;
         }
+        let head_names: Vec<String> = heads.iter().map(|h| h.name.clone()).collect();
+        for b in &bodies {
+            let Some((faction, class)) = skins::classify(&b.name) else { continue };
+            if all.iter().any(|(s, _, _)| s.body == b.name) {
+                continue;
+            }
+            let head =
+                skins::head_for(faction, class, &head_names).and_then(|h| heads.iter().find(|m| m.name == h)).cloned();
+            let skin =
+                skins::Skin { faction, class, body: b.name.clone(), head: head.as_ref().map(|h| h.name.clone()) };
+            all.push((skin, b.clone(), head));
+        }
+        if skeleton.is_some() {
+            continue;
+        }
         let i = bodies.iter().position(|m| m.name == BODY_MODEL).unwrap_or(0);
-        let mut m = bodies.swap_remove(i);
+        let body = bodies.swap_remove(i);
+        // The Create-a-Class soldier: this body as it is seen, with a head from the same zone.
+        heads.sort_by_key(|m| (m.name != SOLDIER_HEAD, m.name.clone()));
+        let mut soldier = vec![body.clone()];
+        soldier.extend(heads.into_iter().next());
+        let mut m = body;
         m.surfaces.clear();
         let zone_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
-        skeleton = Some((m, zone_name));
-        break;
+        skeleton = Some((m, zone_name, soldier));
     }
-    let (model, zone_name) = skeleton.ok_or("no mp_body_* soldier in zone/english/mp_*.ff")?;
+    let (model, zone_name, soldier) = skeleton.ok_or("no mp_body_* soldier in zone/english/mp_*.ff")?;
     let dir = out.join("body");
     std::fs::create_dir_all(dir.join("anims")).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut bytes = 0u64;
@@ -475,7 +659,7 @@ fn import_body(
             anims += 1;
         }
     }
-    Ok((model.name, zone_name, anims, bytes))
+    Ok((model.name, zone_name, anims, bytes, soldier, all))
 }
 
 /// What the HUD import wrote.
@@ -487,6 +671,8 @@ pub struct HudSummary {
     pub images: usize,
     /// F5c: the killstreaks read from mp/killstreakTable.csv.
     pub killstreaks: usize,
+    /// The Create-a-Class picks read (weapons, attachments, equipment, special grenades, perks).
+    pub class_picks: usize,
     pub missing: Vec<String>,
 }
 
@@ -618,6 +804,8 @@ pub const KILLSTREAK_SOUNDS: &[&str] = &[
     "nuke_incoming",
     "nuke_explosion",
     "nuke_wave",
+    // _damage.gsc PlayerLastStand: the Last Stand perk's splash (not a killstreak's, played the same way).
+    "mp_last_stand",
 ];
 
 /// The HUD fonts CODV draws with (MW2's ui_get_font_handle names).
@@ -646,6 +834,65 @@ pub const HUD_MATERIALS: [&str; 12] = [
     "hit_direction_stun",
     "hud_grenadeicon",
     "hud_grenadepointer",
+];
+
+/// MW2's Create-a-Class art (menu_cac_assault and its popups): the backdrop, its clouds and glows, the
+/// gradients, the selection bars and the popups' shadows.
+pub const CLASS_MATERIALS: [&str; 22] = [
+    "mw2_main_background",
+    "mw2_main_cloud_overlay",
+    "mockup_bg_glow",
+    "big_menu_lightfx",
+    "small_box_lightfx",
+    "gradient_fadein",
+    "gradient_fadein_fadebottom",
+    "gradient_top",
+    "gradient_bottom",
+    "menu_button_selection_bar",
+    "popup_button_selection_bar",
+    "popup_button_selection_bar_short",
+    "drop_shadow_tl",
+    "drop_shadow_t",
+    "drop_shadow_tr",
+    "drop_shadow_r",
+    "drop_shadow_br",
+    "drop_shadow_b",
+    "drop_shadow_bl",
+    "drop_shadow_l",
+    "summary_arrow",
+    "specialty_null",
+];
+
+/// The Create-a-Class screen's own strings (its title, its rows, the popups' bars, the class's name).
+pub const CLASS_STRINGS: [&str; 27] = [
+    "MENU_DEATHSTREAK_CAPS",
+    // The primary's camouflage: its popup's title and the line under the gun.
+    "MENU_CAMO_CAPS",
+    "MPUI_CAMO_PRE",
+    "MPUI_CREATE_A_CLASS_CAP",
+    "MENU_PRIMARY_CAPS",
+    "MENU_SECONDARY_CAPS",
+    "MENU_EQUIPMENT_CAPS",
+    "MENU_SPECIAL_GRENADE_CAPS",
+    "MENU_PERK1_CAPS",
+    "MENU_PERK2_CAPS",
+    "MENU_PERK3_CAPS",
+    "PLATFORM_BACK_CAPS",
+    "MPUI_ACCURACY",
+    "MPUI_DAMAGE",
+    "MPUI_RANGE",
+    "MPUI_FIRE_RATE",
+    "MPUI_MOBILITY",
+    "MENU_PLUS",
+    "MPUI_NONE",
+    "MPUI_NO_ATTACHMENT",
+    "PERKS_NONE",
+    "CLASS_SLOT1",
+    "CLASS_SLOT2",
+    "CLASS_SLOT3",
+    "CLASS_SLOT4",
+    "CLASS_SLOT5",
+    "MENU_ATTACHMENTS_CAPS",
 ];
 
 /// The weapon bar's owner draws CODV paints (stock, frag icon, clip rounds,
@@ -760,6 +1007,24 @@ pub fn import_hud(mw2: &std::path::Path, table: &table::Table, out: &std::path::
                 }
             }
             bar = Some((items, tests, [rect[0], rect[1]]));
+        }
+    }
+    // The Create-a-Class menus (MW2's order of groups, weapons, equipment and perks) and their art.
+    let mut class_menus: Vec<cac::Menu> = Vec::new();
+    if let Ok(bytes) = std::fs::read(zones.join("localized_ui_mp.ff")) {
+        let image = zone::open(&bytes).map_err(|e| format!("localized_ui_mp.ff: {e}"))?;
+        let f = hud::capture(&image).map_err(|e| format!("localized_ui_mp.ff: {e}"))?;
+        for (m, img) in f.materials {
+            if !img.is_empty() {
+                materials.entry(m).or_insert(img);
+            }
+        }
+        for (name, _) in &f.menus {
+            if name.starts_with("popup_cac_") && !class_menus.iter().any(|(n, _)| n == name) {
+                let items =
+                    f.items.iter().filter(|i| i.menu == *name).map(|i| (i.name.clone(), i.text.clone())).collect();
+                class_menus.push((name.clone(), items));
+            }
         }
     }
     let (items, tests, origin) = bar.ok_or("no weaponbar_hd menu in zone/english/common_mp.ff")?;
@@ -877,6 +1142,37 @@ pub fn import_hud(mw2: &std::path::Path, table: &table::Table, out: &std::path::
             None => summary.missing.push(format!("material {m}")),
         }
     }
+    // The Create-a-Class screen: MW2's catalogue and its art.
+    let empty = (0, Vec::new());
+    let csv = |name: &str| tables.get(name).unwrap_or(&empty);
+    let class = cac::from_tables(
+        csv("mp/statstable.csv"),
+        csv("mp/attachmenttable.csv"),
+        csv("mp/perktable.csv"),
+        csv("mp/camotable.csv"),
+        &class_menus,
+    );
+    if class.groups.is_empty() {
+        summary.missing.push("the Create-a-Class catalogue (mp/statsTable.csv, localized_ui_mp.ff)".into());
+    }
+    summary.class_picks = class.weapons.len()
+        + class.attachments.len()
+        + class.equipment.len()
+        + class.specials.len()
+        + class.perks.len();
+    for m in CLASS_MATERIALS.iter().map(|m| (*m).to_owned()).chain(cac::materials(&class)) {
+        if images.iter().any(|(n, _)| *n == m) {
+            continue;
+        }
+        match materials.get(m.as_str()) {
+            Some(img) if !img.starts_with('$') => {
+                want_images.insert(img.clone());
+                images.push((m, img.clone()));
+            }
+            Some(_) => {}
+            None => summary.missing.push(format!("material {m}")),
+        }
+    }
     for img in BLOOD_IMAGES {
         want_images.insert(img.to_owned());
         images.push((img.to_owned(), img.to_owned()));
@@ -900,6 +1196,8 @@ pub fn import_hud(mw2: &std::path::Path, table: &table::Table, out: &std::path::
         keys.extend(items.iter().filter_map(|i| i.text.strip_prefix('@')).map(str::to_ascii_uppercase));
     }
     keys.extend(KILLSTREAK_STRINGS.iter().map(|k| (*k).to_owned()));
+    keys.extend(CLASS_STRINGS.iter().map(|k| (*k).to_owned()));
+    keys.extend(cac::string_keys(&class));
     // The crates' "Press and hold [use] for ..." hints.
     keys.extend(strings.keys().filter(|k| k.starts_with("MP_") && k.ends_with("_PICKUP")).cloned());
     let hud_strings: Vec<(String, String)> =
@@ -946,6 +1244,7 @@ pub fn import_hud(mw2: &std::path::Path, table: &table::Table, out: &std::path::
         dpad_items,
         atlas,
         menus: overlay_menus,
+        cac: class,
     };
     summary.fonts = file.fonts.len();
     summary.items = file.items.len();

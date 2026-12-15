@@ -8,6 +8,7 @@
 #include "controls.h"
 #include "hud.h"
 #include "input.h"
+#include "last_stand.h"
 #include "natives.h"
 #include "surface_map.h"
 
@@ -397,11 +398,15 @@ const char* Driver::Ineligible(Ped player, DWORD now) {
             interactUntil_ = 0;
         }
     }
-    EnterKey(now, active_ && keyboard && VehicleAround(player));
+    const bool vehicleAround = active_ && keyboard && VehicleAround(player);
+    EnterKey(now, vehicleAround || (active_ && keyboard && pickupNear_));
     // The enter action: from the keyboard while MW2 drives, F held a moment at a vehicle (a tap is the knife);
-    // a press otherwise (a pad's Y).
+    // a press otherwise (a pad's Y). Held at a fallen enemy's gun with no vehicle around: MW2's weapon swap.
     const bool held = active_ && keyboard && fHoldEnter_;
-    const bool enterAction = held || (!(active_ && keyboard) && Call<BOOL>(gta::IS_DISABLED_CONTROL_JUST_PRESSED, 0, kEnter) != FALSE);
+    const bool pickupNow = held && pickupNear_ && !vehicleAround;
+    if (pickupNow) pickupAsked_ = true;
+    const bool enterAction = (held && !pickupNow) ||
+                             (!(active_ && keyboard) && Call<BOOL>(gta::IS_DISABLED_CONTROL_JUST_PRESSED, 0, kEnter) != FALSE);
     if (held) fHoldEnter_ = false;
     // In a vehicle (the walk to its door, the seat, GTA's way out): the key there is GTA's own (F gets out),
     // never a ladder try. Before, getting out armed one: MW2's gun and HUD came back frozen over GTA's exit
@@ -535,6 +540,9 @@ void Driver::Place(Ped player, const Settings& s) {
     Call<void>(gta::SET_ENTITY_HEADING, player, last_.heading);
     view_.active = true;
     std::copy(last_.eye, last_.eye + 3, view_.pos);
+    // MW2's view bob and landing dip move the first-person camera (shots still leave from the eye).
+    if (!(last_.flags & CV_MOVE_THIRD_PERSON))
+        for (int a = 0; a < 3; ++a) view_.pos[a] += last_.view_offset[a] * s.viewBob;
     view_.pitch = last_.pitch;
     view_.heading = last_.heading;
     view_.fov = lens_ > 0.0f ? lens_ : mw2input::VerticalFov(s.fov);
@@ -543,7 +551,30 @@ void Driver::Place(Ped player, const Settings& s) {
         // MW2's cg_thirdPerson camera; shots still leave from the eye, as in MW2.
         Call<void>(gta::SET_CAM_COORD, cam_, last_.camera[0], last_.camera[1], last_.camera[2]);
         Call<void>(gta::SET_CAM_ROT, cam_, last_.camera_pitch, 0.0f, last_.camera_heading, 2);
-        Call<void>(gta::SET_CAM_FOV, cam_, mw2input::VerticalFov(s.fov));
+        tpFov_ = mw2input::VerticalFov(s.fov);
+        // Prone, MW2 lays the body along the ground: the ground's pitch under him along his heading (from GTA's
+        // ground 0.9 m ahead and behind), eased, so his body neither floats over nor sinks into a slope.
+        float want = 0.0f, wantRoll = 0.0f;
+        if (last_.stance == 2) {
+            const float h = last_.heading * 0.01745329252f, fx = -std::sin(h), fy = std::cos(h), r = 0.9f;
+            const float* p = last_.position;
+            float ahead = 0.0f, behind = 0.0f;
+            if (Call<BOOL>(gta::GET_GROUND_Z_FOR_3D_COORD, p[0] + fx * r, p[1] + fy * r, p[2] + 1.0f, &ahead, FALSE, FALSE) &&
+                Call<BOOL>(gta::GET_GROUND_Z_FOR_3D_COORD, p[0] - fx * r, p[1] - fy * r, p[2] + 1.0f, &behind, FALSE, FALSE)) {
+                want = std::clamp(std::atan2(ahead - behind, 2.0f * r) * 57.2957795f, -30.0f, 30.0f);
+            }
+            // Across him: his left (-cos, -sin of the heading) against his right, 0.4 m each way.
+            const float lx = -std::cos(h), ly = -std::sin(h), w = 0.4f;
+            float left = 0.0f, right = 0.0f;
+            if (Call<BOOL>(gta::GET_GROUND_Z_FOR_3D_COORD, p[0] + lx * w, p[1] + ly * w, p[2] + 1.0f, &left, FALSE, FALSE) &&
+                Call<BOOL>(gta::GET_GROUND_Z_FOR_3D_COORD, p[0] - lx * w, p[1] - ly * w, p[2] + 1.0f, &right, FALSE, FALSE)) {
+                wantRoll = std::clamp(std::atan2(left - right, 2.0f * w) * 57.2957795f, -25.0f, 25.0f);
+            }
+        }
+        const float ease = std::min(1.0f, Call<float>(gta::GET_FRAME_TIME) * 8.0f);
+        proneTilt_ += (want - proneTilt_) * ease;
+        proneRoll_ += (wantRoll - proneRoll_) * ease;
+        Call<void>(gta::SET_CAM_FOV, cam_, tpFov_);
     } else if (cam_) {
         Call<void>(gta::SET_CAM_COORD, cam_, view_.pos[0], view_.pos[1], view_.pos[2]);
         // MW2's view kick shows on the camera only; shots leave along the view.
@@ -558,13 +589,15 @@ void Driver::Place(Ped player, const Settings& s) {
     // First person: the ped and its gun are hidden (MW2 draws only the view model there). Locally
     // invisible alone left the ped drawn around MW2's eye from the scripted camera; alpha 0 hides it
     // for certain, and is undone in third person and when GTA takes the player back.
-    const bool hide = !s.showBody && !tp;
+    const bool hide = (!s.showBody && !tp) || (tp && worldBody_);
     const Entity gun = Call<Entity>(gta::GET_CURRENT_PED_WEAPON_ENTITY_INDEX, player, FALSE);
     if (hide) {
         Call<void>(gta::SET_ENTITY_LOCALLY_INVISIBLE, player);
         if (gun) Call<void>(gta::SET_ENTITY_LOCALLY_INVISIBLE, gun);
     }
     SetHidden(player, gun, hide);
+    // GTA's ped, made transparent for MW2's soldier, casts no shadow; he casts his own (viewmodel_render).
+    SetShadowless(player, gun, false);
 }
 
 bool Driver::Tick(Ped player, const Settings& s, float dt, float kickPitch, float kickYaw, DWORD now) {
@@ -877,14 +910,25 @@ bool Driver::Tick(Ped player, const Settings& s, float dt, float kickPitch, floa
         // MW2 health 100 is GTA's 100 .. max range.
         const int maxHealth = Call<int>(gta::GET_ENTITY_MAX_HEALTH, player);
         const int health = Call<int>(gta::GET_ENTITY_HEALTH, player);
-        const int damage = out.fall_damage * std::max(maxHealth - 100, 1) / 100;
+        const int damage = out.fall_damage * std::max(maxHealth - laststand::Reserve() - 100, 1) / 100;
         Call<void>(gta::SET_ENTITY_HEALTH, player, std::max(health - damage, 0), 0, 0);
         util::Logf(log_, "CODV: MW2 fall damage %d (GTA health -%d)", out.fall_damage, damage);
     }
     return true;
 }
 
+void Driver::SetShadowless(Ped player, Entity gun, bool on) {
+    if (on == shadowless_ && (!on || gun == shadowlessGun_)) return;
+    if (shadowlessGun_ && shadowlessGun_ != gun && Call<BOOL>(gta::DOES_ENTITY_EXIST, shadowlessGun_))
+        Call<void>(gta::SET_ENTITY_VISIBLE, shadowlessGun_, TRUE, FALSE);
+    Call<void>(gta::SET_ENTITY_VISIBLE, player, on ? FALSE : TRUE, FALSE);
+    if (gun) Call<void>(gta::SET_ENTITY_VISIBLE, gun, on ? FALSE : TRUE, FALSE);
+    shadowless_ = on;
+    shadowlessGun_ = on ? gun : 0;
+}
+
 void Driver::SetHidden(Ped player, Entity gun, bool hide) {
+    if (!hide) SetShadowless(player, gun, false);
     if (hide == hidden_ && gun == hiddenGun_) return;
     if (hiddenGun_ && hiddenGun_ != gun && Call<BOOL>(gta::DOES_ENTITY_EXIST, hiddenGun_))
         Call<void>(gta::RESET_ENTITY_ALPHA, hiddenGun_); // the gun was swapped

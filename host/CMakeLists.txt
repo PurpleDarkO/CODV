@@ -29,6 +29,16 @@ add_library(CodVLegacy SHARED
   src/hud_render.cpp
   src/hud_events.cpp
   src/shield.cpp
+  src/last_stand.cpp
+  src/class_pose.cpp
+  src/depth_probe.cpp
+  src/deathstreak.cpp
+  src/world_soldier.cpp
+  src/sun_light.cpp
+  src/weapon_pickup.cpp
+  src/tactical_insertion.cpp
+  src/blast_shield.cpp
+  src/perk_effects.cpp
   src/killstreak_feed.cpp
   src/killstreak_world.cpp
   src/killstreak_remote.cpp

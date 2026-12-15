@@ -10,6 +10,9 @@
 //! F5c adds the killstreaks (`mp/killstreakTable.csv` with their
 //! `mp/splashTable.csv` rows), the earn splash's items (MW2's `killstreak`
 //! menu) and the reward slot's items (`dpad_hd`, action slot 4).
+//!
+//! The Create-a-Class screen adds MW2's catalogue (`cac`): its weapon groups and picks with their names,
+//! descriptions, pictures and bars, read from MW2's own tables and menus (`crate::cac`).
 use codv_core::json::{self, Value};
 
 pub const FORMAT: &str = "codv-mw2-hud";
@@ -111,6 +114,83 @@ pub struct Killstreak {
     pub dpad_icon: String,
 }
 
+/// One pick of MW2's Create-a-Class: a weapon, an attachment, a piece of equipment, a special grenade or a
+/// perk. Names are localize keys, pictures materials.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CacItem {
+    /// MW2's reference ("m4", "acog", "frag_grenade_mp", "flash_grenade", "specialty_marathon").
+    pub name: String,
+    pub title: String,
+    pub desc: String,
+    pub image: String,
+    /// A weapon's bars, 0..100: accuracy, damage, range, fire rate, mobility.
+    pub stats: [u8; 5],
+    /// An attachment's change to those bars (attachmentTable 14..18: the ACOG +20 range, the grip +25 accuracy).
+    pub mods: [i8; 5],
+    /// A perk's Pro: its name, what it adds and its picture.
+    pub pro_title: String,
+    pub pro_desc: String,
+    pub pro_image: String,
+}
+
+/// One of MW2's weapon groups (Assault Rifles, ...), its weapons in MW2's order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CacGroup {
+    /// MW2's reference ("assault", "smg", "lmg", "sniper", "riotshield", "machinepistols", "shotgun",
+    /// "handgun", "rocket").
+    pub name: String,
+    /// A secondary weapon group.
+    pub secondary: bool,
+    pub title: String,
+    pub weapons: Vec<String>,
+}
+
+/// MW2's Create-a-Class catalogue, each list in MW2's menus' order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cac {
+    pub groups: Vec<CacGroup>,
+    pub weapons: Vec<CacItem>,
+    pub attachments: Vec<CacItem>,
+    pub equipment: Vec<CacItem>,
+    pub specials: Vec<CacItem>,
+    pub perks: Vec<CacItem>,
+    /// The primary's camouflages in MW2's menu order ("none" first), from mp/camoTable.csv.
+    pub camos: Vec<CacItem>,
+    /// The deathstreaks (perkTable's perk4 rows), with the deaths each takes in `stats[0]`.
+    pub deathstreaks: Vec<CacItem>,
+}
+
+impl Cac {
+    pub fn weapon(&self, name: &str) -> Option<&CacItem> {
+        self.weapons.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+    }
+    pub fn attachment(&self, name: &str) -> Option<&CacItem> {
+        self.attachments.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+    }
+    pub fn equipment(&self, name: &str) -> Option<&CacItem> {
+        self.equipment.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+    }
+    pub fn special(&self, name: &str) -> Option<&CacItem> {
+        self.specials.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+    }
+    pub fn perk(&self, name: &str) -> Option<&CacItem> {
+        self.perks.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+    }
+    pub fn deathstreak(&self, name: &str) -> Option<&CacItem> {
+        self.deathstreaks.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+    }
+    pub fn camo(&self, name: &str) -> Option<&CacItem> {
+        self.camos.iter().find(|i| i.name.eq_ignore_ascii_case(name))
+    }
+    pub fn group(&self, name: &str) -> Option<&CacGroup> {
+        self.groups.iter().find(|g| g.name.eq_ignore_ascii_case(name))
+    }
+    /// The group a weapon is in and its place there.
+    pub fn group_of(&self, weapon: &str) -> Option<(&CacGroup, usize)> {
+        self.groups.iter().find_map(|g| g.weapons.iter().position(|w| w.eq_ignore_ascii_case(weapon)).map(|at| (g, at)))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hud {
     pub fonts: Vec<Font>,
@@ -128,6 +208,8 @@ pub struct Hud {
     /// F5c: MW2's killstreak overlay menus by name (missilecam_hud_hd, ac130_hud_hd,
     /// remote_chopper_overlay_hd, targetmap_fullscreen), their items with the menu's origin added.
     pub menus: Vec<(String, Vec<Item>)>,
+    /// MW2's Create-a-Class catalogue (empty from an import before it).
+    pub cac: Cac,
 }
 
 impl Hud {
@@ -251,6 +333,50 @@ pub fn to_json(h: &Hud) -> String {
         .collect();
     let pairs =
         |p: &[(String, String)]| Value::Obj(p.iter().map(|(k, v)| (k.clone(), Value::Str(v.clone()))).collect());
+    let cac_items = |list: &[CacItem]| -> Value {
+        Value::Arr(
+            list.iter()
+                .map(|i| {
+                    let stats: Vec<f32> = i.stats.iter().map(|&b| f32::from(b)).collect();
+                    let mods: Vec<f32> = i.mods.iter().map(|&b| f32::from(b)).collect();
+                    json::obj([
+                        ("name", i.name.as_str().into()),
+                        ("title", i.title.as_str().into()),
+                        ("desc", i.desc.as_str().into()),
+                        ("image", i.image.as_str().into()),
+                        ("stats", arr(&stats)),
+                        ("mods", arr(&mods)),
+                        ("pro_title", i.pro_title.as_str().into()),
+                        ("pro_desc", i.pro_desc.as_str().into()),
+                        ("pro_image", i.pro_image.as_str().into()),
+                    ])
+                })
+                .collect(),
+        )
+    };
+    let groups = h
+        .cac
+        .groups
+        .iter()
+        .map(|g| {
+            json::obj([
+                ("name", g.name.as_str().into()),
+                ("secondary", Value::Bool(g.secondary)),
+                ("title", g.title.as_str().into()),
+                ("weapons", Value::Arr(g.weapons.iter().map(|w| Value::Str(w.clone())).collect())),
+            ])
+        })
+        .collect();
+    let cac = json::obj([
+        ("groups", Value::Arr(groups)),
+        ("weapons", cac_items(&h.cac.weapons)),
+        ("attachments", cac_items(&h.cac.attachments)),
+        ("equipment", cac_items(&h.cac.equipment)),
+        ("specials", cac_items(&h.cac.specials)),
+        ("perks", cac_items(&h.cac.perks)),
+        ("camos", cac_items(&h.cac.camos)),
+        ("deathstreaks", cac_items(&h.cac.deathstreaks)),
+    ]);
     json::to_string_pretty(&json::obj([
         ("format", FORMAT.into()),
         ("version", Value::Num(VERSION)),
@@ -266,6 +392,7 @@ pub fn to_json(h: &Hud) -> String {
             "atlas",
             Value::Obj(h.atlas.iter().map(|(k, v)| (k.clone(), arr(&[f32::from(v[0]), f32::from(v[1])]))).collect()),
         ),
+        ("cac", cac),
     ]))
 }
 
@@ -369,6 +496,51 @@ pub fn from_json(text: &str) -> Result<Hud, String> {
             dpad_icon: s(k, "dpad_icon"),
         });
     }
+    if let Some(c) = v.get("cac") {
+        let items = |key: &str| -> Vec<CacItem> {
+            c.get(key)
+                .and_then(Value::as_array)
+                .unwrap_or(&[])
+                .iter()
+                .map(|i| {
+                    let stats: [f32; 5] = nums(i.get("stats"));
+                    let mods: [f32; 5] = nums(i.get("mods"));
+                    CacItem {
+                        name: s(i, "name"),
+                        title: s(i, "title"),
+                        desc: s(i, "desc"),
+                        image: s(i, "image"),
+                        stats: stats.map(|b| b.clamp(0.0, 255.0) as u8),
+                        mods: mods.map(|b| b.clamp(-100.0, 100.0) as i8),
+                        pro_title: s(i, "pro_title"),
+                        pro_desc: s(i, "pro_desc"),
+                        pro_image: s(i, "pro_image"),
+                    }
+                })
+                .collect()
+        };
+        for g in c.get("groups").and_then(Value::as_array).unwrap_or(&[]) {
+            h.cac.groups.push(CacGroup {
+                name: s(g, "name"),
+                secondary: matches!(g.get("secondary"), Some(Value::Bool(true))),
+                title: s(g, "title"),
+                weapons: g
+                    .get("weapons")
+                    .and_then(Value::as_array)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|w| w.as_str().map(str::to_owned))
+                    .collect(),
+            });
+        }
+        h.cac.weapons = items("weapons");
+        h.cac.attachments = items("attachments");
+        h.cac.equipment = items("equipment");
+        h.cac.specials = items("specials");
+        h.cac.perks = items("perks");
+        h.cac.camos = items("camos");
+        h.cac.deathstreaks = items("deathstreaks");
+    }
     Ok(h)
 }
 
@@ -466,6 +638,29 @@ mod tests {
                     ..Default::default()
                 }],
             )],
+            cac: Cac {
+                groups: vec![CacGroup {
+                    name: "assault".into(),
+                    secondary: false,
+                    title: "MENU_ASSAULT_RIFLES_CAPS".into(),
+                    weapons: vec!["m4".into(), "famas".into()],
+                }],
+                weapons: vec![CacItem {
+                    name: "m4".into(),
+                    title: "WEAPON_M4".into(),
+                    desc: "PERKS_AR_FULLAUTO".into(),
+                    image: "weapon_m4_short".into(),
+                    stats: [75, 40, 75, 75, 66],
+                    ..Default::default()
+                }],
+                perks: vec![CacItem {
+                    name: "specialty_marathon".into(),
+                    pro_title: "PERKS_MARATHON_PRO".into(),
+                    pro_image: "specialty_marathon_upgrade".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
         };
         let back = from_json(&to_json(&h)).unwrap();
         assert_eq!(back, h);
@@ -475,6 +670,9 @@ mod tests {
         assert_eq!(back.atlas("DPAD_KILLSTREAK_UAV"), Some([4, 8]));
         assert_eq!(back.menu("AC130_HUD_HD")[0].text, "@AC130_HUD_WEAPON_105MM");
         assert!(back.menu("nonesuch").is_empty());
+        assert_eq!(back.cac.weapon("M4").unwrap().stats[1], 40);
+        assert_eq!(back.cac.group_of("famas").map(|(g, at)| (g.name.as_str(), at)), Some(("assault", 1)));
+        assert_eq!(back.cac.perk("specialty_marathon").unwrap().pro_image, "specialty_marathon_upgrade");
     }
 
     #[test]
@@ -482,5 +680,6 @@ mod tests {
         let back = from_json(r#"{"format":"codv-mw2-hud","version":1,"fonts":[],"strings":{},"items":[],"images":{}}"#)
             .unwrap();
         assert!(back.killstreaks.is_empty() && back.splash_items.is_empty() && back.dpad_items.is_empty());
+        assert!(back.cac.groups.is_empty() && back.cac.weapons.is_empty(), "no catalogue before the Create-a-Class");
     }
 }

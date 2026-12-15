@@ -15,7 +15,8 @@ using gta::Call;
 namespace {
 
 // Keyboard presses arrive on another thread; the script thread drains them.
-std::atomic<int> g_keyUp{0}, g_keyDown{0}, g_keyLeft{0}, g_keyRight{0}, g_keyClose{0};
+std::atomic<int> g_keyUp{0}, g_keyDown{0}, g_keyLeft{0}, g_keyRight{0}, g_keyClose{0}, g_keyRename{0};
+std::atomic<int> g_keySetPrev{0}, g_keySetNext{0}, g_keyApply{0}; // the class menu's Q / E / Space
 
 struct Repeat {
     DWORD next = 0;
@@ -203,42 +204,65 @@ void OnKey(unsigned long vk, bool down) {
     case VK_RETURN: ++g_keyRight; break;
     case VK_BACK:
     case VK_ESCAPE: ++g_keyClose; break;
+    case 'R': ++g_keyRename; break;
+    case 'Q': ++g_keySetPrev; break;
+    case 'E': ++g_keySetNext; break;
+    case VK_SPACE: ++g_keyApply; break;
     default: break;
     }
 }
 
+Nav Read(unsigned short buttons) {
+    const DWORD now = GetTickCount();
+    Nav n;
+    n.vertical = g_up.Fire(buttons & pad::kDpadUp, now) ? -1 : g_down.Fire(buttons & pad::kDpadDown, now) ? 1 : 0;
+    n.change = g_left.Fire(buttons & pad::kDpadLeft, now) ? -1
+               : (g_right.Fire(buttons & (pad::kDpadRight | pad::kA), now)) ? 1 : 0;
+    n.vertical += g_keyDown.exchange(0) - g_keyUp.exchange(0);
+    n.change += g_keyRight.exchange(0) - g_keyLeft.exchange(0);
+    n.back = g_closeChord.Pressed(buttons, pad::kB) || g_keyClose.exchange(0) > 0;
+    static bool xWas = false;
+    const bool x = (buttons & pad::kX) != 0;
+    n.rename = (x && !xWas) || g_keyRename.exchange(0) > 0;
+    xWas = x;
+    static std::uint16_t was = 0;
+    const std::uint16_t fresh = static_cast<std::uint16_t>(buttons & ~was);
+    was = buttons;
+    n.set = ((fresh & pad::kRB) ? 1 : 0) - ((fresh & pad::kLB) ? 1 : 0) + g_keySetNext.exchange(0) - g_keySetPrev.exchange(0);
+    n.apply = (fresh & pad::kY) != 0 || g_keyApply.exchange(0) > 0;
+    // Keep GTA from acting on the pad while a menu is open.
+    // (jump, enter, attack, aim, the four melee actions, phone, frontend pause, cover, context, pickup)
+    for (int c : {22, 23, 24, 25, 140, 141, 142, 143, 27, 199, 44, 51, 38})
+        Call<void>(gta::DISABLE_CONTROL_ACTION, 0, c, TRUE);
+    return n;
+}
+
+void Drain() { g_keyUp = g_keyDown = g_keyLeft = g_keyRight = g_keyClose = g_keyRename = g_keySetPrev = g_keySetNext = g_keyApply = 0; }
+
+void Sound(const char* name) { Call<void>(gta::PLAY_SOUND_FRONTEND, -1, name, "HUD_FRONTEND_DEFAULT_SOUNDSET", TRUE); }
+
 void Tick(Model& m, unsigned short buttons, const std::function<void(const std::string&, const std::string&)>& save) {
     if (!m.open) {
-        g_keyUp = g_keyDown = g_keyLeft = g_keyRight = g_keyClose = 0;
+        Drain();
         if (m.page >= 0) m.Back(); // it opens on the first page
         return;
     }
-    const DWORD now = GetTickCount();
-    int vertical = g_up.Fire(buttons & pad::kDpadUp, now) ? -1 : g_down.Fire(buttons & pad::kDpadDown, now) ? 1 : 0;
-    int change = g_left.Fire(buttons & pad::kDpadLeft, now) ? -1
-                 : (g_right.Fire(buttons & (pad::kDpadRight | pad::kA), now)) ? 1 : 0;
-    vertical += g_keyDown.exchange(0) - g_keyUp.exchange(0);
-    change += g_keyRight.exchange(0) - g_keyLeft.exchange(0);
-    if (g_closeChord.Pressed(buttons, pad::kB) || g_keyClose.exchange(0) > 0) {
+    const Nav n = Read(buttons);
+    if (n.back) {
         if (!m.Back()) m.open = false;
         return;
     }
-    if (vertical) {
-        m.Move(vertical > 0 ? 1 : -1);
-        Call<void>(gta::PLAY_SOUND_FRONTEND, -1, "NAV_UP_DOWN", "HUD_FRONTEND_DEFAULT_SOUNDSET", TRUE);
+    if (n.vertical) {
+        m.Move(n.vertical > 0 ? 1 : -1);
+        Sound("NAV_UP_DOWN");
     }
-    if (change) {
-        if (Item* it = m.Change(change > 0 ? 1 : -1)) {
+    if (n.change) {
+        if (Item* it = m.Change(n.change > 0 ? 1 : -1)) {
             save(it->key, it->Serialized());
             if (it->apply) it->apply(it->value);
-            Call<void>(gta::PLAY_SOUND_FRONTEND, -1, it->kind == Item::Kind::Action ? "SELECT" : "NAV_LEFT_RIGHT",
-                       "HUD_FRONTEND_DEFAULT_SOUNDSET", TRUE);
+            Sound(it->kind == Item::Kind::Action ? "SELECT" : "NAV_LEFT_RIGHT");
         }
     }
-    // Keep GTA from acting on the pad while the menu is open.
-    // (jump, enter, attack, aim, the four melee actions, phone, frontend pause)
-    for (int c : {22, 23, 24, 25, 140, 141, 142, 143, 27, 199})
-        Call<void>(gta::DISABLE_CONTROL_ACTION, 0, c, TRUE);
     Draw(m);
 }
 

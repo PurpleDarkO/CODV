@@ -4,6 +4,7 @@
 #include "hud.h"
 #include "killstreak_world.h"
 #include "natives.h"
+#include "perk_rules.h"
 
 #include <main.h>
 
@@ -69,7 +70,8 @@ V3 Where(const Charge& c) {
 
 void Blast(Ped player, Charge& c, util::LogFn log) {
     const V3 p = Where(c);
-    const float scale = std::clamp(kRadius / 5.0f, 0.5f, 2.0f);
+    // Danger Close: the player's explosives hit harder (perk_rules.h).
+    const float scale = std::clamp(kRadius / 5.0f, 0.5f, 2.0f) * perks::ExplosiveScale(perks::g_picks, false);
     Call<void>(gta::ADD_OWNED_EXPLOSION, player, p.x, p.y, p.z, c.claymore ? kExpGrenade : kExpStickyBomb, scale, TRUE, FALSE, 1.0f);
     ++g_blasts;
     util::Logf(log, "CODV: %s went off at %.1f %.1f %.1f", c.claymore ? "claymore" : "c4", p.x, p.y, p.z);

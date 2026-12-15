@@ -127,8 +127,10 @@ struct Frame {
 void LastBackbuffer(float& width, float& height);
 
 void SetLog(LogFn log);
-// Draws `frame` over the swapchain's backbuffer, restoring the pipeline state it touched.
-bool Present(IDXGISwapChain* swapChain, const Frame& frame);
+// Which of a frame's quads a pass draws: all, the CV_HUD_QUAD_UNDER ones (before the view model), or the rest.
+enum Layer : int { kAll = 0, kUnder = 1, kOver = 2 };
+// Draws `frame` (its `layer`) over the swapchain's backbuffer, restoring the pipeline state it touched.
+bool Present(IDXGISwapChain* swapChain, const Frame& frame, Layer layer = kAll);
 void Release();
 } // namespace hudrender
 #endif

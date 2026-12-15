@@ -3,6 +3,7 @@
 #include "equipment.h"
 #include "host_util.h"
 #include "natives.h"
+#include "perk_rules.h"
 #include "tactical.h"
 
 #include <cstdio>
@@ -108,7 +109,9 @@ void Tick(RuntimeBridge& runtime, Ped player, bool active, void (*log)(const cha
                 equip::Landed(g.reserved & CV_GRENADE_KIND_MASK, at, player, log);
                 continue;
             }
-            Call<void>(gta::ADD_OWNED_EXPLOSION, player, at[0], at[1], at[2], kExplosionGrenade, 1.0f, TRUE, FALSE, 1.0f);
+            // Danger Close: the player's explosives hit harder (perk_rules.h).
+            Call<void>(gta::ADD_OWNED_EXPLOSION, player, at[0], at[1], at[2], kExplosionGrenade,
+                       perks::ExplosiveScale(perks::g_picks, false), TRUE, FALSE, 1.0f);
             ++g_exploded;
             util::Logf(log, "CODV: %s went off at %.1f %.1f %.1f",
                        (g.reserved & CV_GRENADE_KIND_MASK) == CV_GRENADE_KIND_SEMTEX ? "semtex" : "frag", at[0], at[1], at[2]);

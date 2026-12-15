@@ -1,9 +1,12 @@
 #include "gunplay.h"
+#include "deathstreak.h"
 
 #include "aim.h"
 #include "killstreak_rules.h"
 #include "killstreak_world.h"
+#include "last_stand.h"
 #include "natives.h"
+#include "perk_rules.h"
 #include "tracers.h"
 
 #include <main.h>
@@ -231,7 +234,10 @@ CvInput Driver::Gather(Ped player, float dt, std::uint32_t held, const CvMoveOut
     }
     in.gta_weapon = Call<Hash>(gta::GET_SELECTED_PED_WEAPON, player);
     in.gta_ammo = static_cast<std::uint32_t>(std::max(0, Call<int>(gta::GET_AMMO_IN_PED_WEAPON, player, in.gta_weapon)));
-    const float health = aim::HealthFraction(Call<int>(gta::GET_ENTITY_HEALTH, player), Call<int>(gta::GET_ENTITY_MAX_HEALTH, player));
+    // Last Stand's reserve under the bar is no health of the player's (last_stand.h).
+    const int reserve = laststand::Reserve();
+    const float health = aim::HealthFraction(Call<int>(gta::GET_ENTITY_HEALTH, player) - reserve,
+                                             Call<int>(gta::GET_ENTITY_MAX_HEALTH, player) - reserve);
     if (lastHealth_ >= 0.0f && health < lastHealth_) in.health_lost = lastHealth_ - health;
     lastHealth_ = health;
     in.health = health;
@@ -324,7 +330,12 @@ void Driver::Fire(Ped player, const CvOutput& out, const Settings& s, DWORD now)
                 Launch(player, f3, t3, ignore, now);
                 continue;
             }
-            const float scale = p.ped ? s.pedDamage : 1.0f;
+            // Stopping Power: the bullets hit people harder, and with its Pro vehicles too (perk_rules.h); not the
+            // launchers' rockets and grenades.
+            const bool bullet = gun != kRocket && gun != kHoming && gun != kGrenadeLauncherGun;
+            const bool vehicle = !p.ped && p.trace.hit && p.trace.entity && Call<BOOL>(gta::IS_ENTITY_A_VEHICLE, p.trace.entity);
+            const float perk = bullet ? perks::BulletScale(perks::g_picks, vehicle) : 1.0f;
+            const float scale = (p.ped ? s.pedDamage : 1.0f) * perk;
             const int dmg = i < damage.size() ? std::max(1, static_cast<int>(std::lround(damage[i] * scale))) : 1;
             Call<void>(gta::SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY, from.x, from.y, from.z, to.x, to.y, to.z, dmg,
                        TRUE, out.shots[i].gta_hash, player, s.gtaGunSound ? TRUE : FALSE, FALSE, -1.0f, ignore, 0);
@@ -478,6 +489,7 @@ void Driver::TrackKill(DWORD now, const Settings& s) {
         }
         if (Call<BOOL>(gta::IS_PED_DEAD_OR_DYING, r.ped, TRUE)) {
             runtime_.ReportKill();
+            ++deathstreak::g_kills; // a kill ends the run of deaths
             Sound(data_.killSound, s); // the hostile kill itself is counted by ScanDeaths
             recent_.erase(recent_.begin() + static_cast<std::ptrdiff_t>(i));
             continue;
@@ -689,7 +701,8 @@ void Driver::Fly(Ped player, DWORD now) {
             else
                 util::Logf(log_, "CODV: missile: %s after %.0f m, %.1f s", why, m.travelled, (now - m.firedAt) / 1000.0f);
             // Owned by the player, as GTA's own rocket blast: the kill and the wanted level are the player's.
-            Call<void>(gta::ADD_OWNED_EXPLOSION, player, at.x, at.y, at.z, kExpRocket, 1.0f, TRUE, FALSE, 1.0f);
+            Call<void>(gta::ADD_OWNED_EXPLOSION, player, at.x, at.y, at.z, kExpRocket, perks::ExplosiveScale(perks::g_picks, false),
+                       TRUE, FALSE, 1.0f);
             if (m.trail) Call<void>(gta::STOP_PARTICLE_FX_LOOPED, m.trail, FALSE);
             if (m.prop && Call<BOOL>(gta::DOES_ENTITY_EXIST, m.prop)) Call<void>(gta::DELETE_OBJECT, &m.prop);
             runtime_.AliasLevel(m.sound, 0.0f);
@@ -779,11 +792,11 @@ void Driver::ScanDeaths(Ped player, DWORD now, const Settings& s) {
     deadSeen_.swap(dead);
 }
 
-void Driver::Melee(Ped player, DWORD now, const Camera& camera, float damage) {
+void Driver::Melee(Ped player, DWORD now, const Camera& camera, float damage, float reach) {
     if (data_.meleeClip.Valid() && Call<BOOL>(gta::HAS_ANIM_DICT_LOADED, data_.meleeClip.a.c_str()))
         Call<void>(gta::TASK_PLAY_ANIM, player, data_.meleeClip.a.c_str(), data_.meleeClip.b.c_str(), 8.0f, -8.0f, -1,
                    kAnimUpperBody, 0.0f, FALSE, FALSE, FALSE);
-    const float range = rulesLoaded_ ? rules_.melee_range : 2.0f;
+    const float range = reach > 0.0f ? reach : (rulesLoaded_ ? rules_.melee_range : 2.0f);
     aim::Vec cam = V(Call<Vector3>(gta::GET_GAMEPLAY_CAM_COORD));
     Vector3 rot = Call<Vector3>(gta::GET_GAMEPLAY_CAM_ROT, 2);
     if (camera.active) {
@@ -877,7 +890,7 @@ void Driver::Apply(Ped player, const CvInput& in, const CvOutput& out, const Set
             Call<void>(gta::GIVE_WEAPON_TO_PED, player, standIn, kStandInAmmo, FALSE, FALSE);
         Call<void>(gta::SET_CURRENT_PED_WEAPON, player, standIn, TRUE);
     }
-    if (out.flags & CV_OUT_MELEE) Melee(player, now, s.camera, s.meleeDamage);
+    if (out.flags & CV_OUT_MELEE) Melee(player, now, s.camera, s.meleeDamage, s.meleeRange);
     if ((out.flags & CV_OUT_JUMP) && !mw2) {
         const Vector3 v = Call<Vector3>(gta::GET_ENTITY_VELOCITY, player);
         Call<void>(gta::SET_ENTITY_VELOCITY, player, v.x, v.y, out.jump_speed);
@@ -887,15 +900,17 @@ void Driver::Apply(Ped player, const CvInput& in, const CvOutput& out, const Set
         Call<void>(gta::SET_RUN_SPRINT_MULTIPLIER_FOR_PLAYER, Call<Player>(gta::PLAYER_ID), mult);
         sprintMultiplier_ = mult;
     }
-    if (out.heal > 0.0f) {
+    // No regen on the ground in last stand (MW2's health 1 until the end).
+    if (out.heal > 0.0f && !laststand::Down()) {
         const int maxHealth = Call<int>(gta::GET_ENTITY_MAX_HEALTH, player);
-        healCarry_ += out.heal * static_cast<float>(std::max(maxHealth - 100, 0));
+        const int reserve = laststand::Reserve();
+        healCarry_ += out.heal * static_cast<float>(std::max(maxHealth - reserve - 100, 0));
         if (healCarry_ >= 1.0f) {
             const int add = static_cast<int>(healCarry_);
             healCarry_ -= static_cast<float>(add);
             const int health = std::min(Call<int>(gta::GET_ENTITY_HEALTH, player) + add, maxHealth);
             Call<void>(gta::SET_ENTITY_HEALTH, player, health, 0, 0);
-            lastHealth_ = aim::HealthFraction(health, maxHealth);
+            lastHealth_ = aim::HealthFraction(health - reserve, maxHealth - reserve);
         }
     }
     ScanDeaths(player, now, s);

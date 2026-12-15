@@ -5,6 +5,8 @@
 #include "mw2_input.h"
 #include "pad.h"
 #include "viewmodel_render.h"
+#include "depth_probe.h"
+#include "world_soldier.h"
 
 #include <main.h>
 
@@ -95,6 +97,12 @@ void OnPresent(void* swapChain) {
     }
     auto* sc = static_cast<IDXGISwapChain*>(swapChain);
     if (warm.texture) vmrender::Warm(sc, *warm.texture, warm.srgb);
+    // GTA's scene depth (MW2's soldier hides behind it; DepthProbe=1 shows it over the top-right quarter).
+    if (depthprobe::g_enabled) {
+        depthprobe::Install(sc, g_log);
+        if (depthprobe::g_showDepth) depthprobe::DrawDebug(sc);
+        depthprobe::EndFrame();
+    }
     {
         Lock lock;
         if (!g_frame.visible && !g_hud.visible) return;
@@ -103,8 +111,12 @@ void OnPresent(void* swapChain) {
         f = g_frame;
         h = g_hud;
     }
+    // MW2's HUD over the gun; the Create-a-Class backdrop (its CV_HUD_QUAD_UNDER quads) under MW2's soldier.
+    const bool split = f.visible && h.visible &&
+                       std::any_of(h.quads.begin(), h.quads.end(), [](const CvHudQuad& q) { return (q.flags & CV_HUD_QUAD_UNDER) != 0; });
+    if (split) hudrender::Present(sc, h, hudrender::kUnder);
     if (f.visible) vmrender::Present(sc, f);
-    if (h.visible) hudrender::Present(sc, h);
+    if (h.visible) hudrender::Present(sc, h, split ? hudrender::kOver : hudrender::kAll);
 }
 
 bool Cached(const std::string& stem, std::shared_ptr<const dds::Texture>* out = nullptr) {
@@ -206,8 +218,14 @@ std::shared_ptr<const vmrender::Mesh> Mesh(RuntimeBridge& runtime, std::uint32_t
         slot[stem] = i;
         return i;
     };
-    for (const CvVmDraw& d : data.draws) {
+    for (std::size_t di = 0; di < data.draws.size(); ++di) {
+        const CvVmDraw& d = data.draws[di];
         vmrender::Draw out;
+        if (di < data.details.size()) {
+            const CvVmDetail& x = data.details[di];
+            out.detail = index(Field(x.detail_map, sizeof(x.detail_map)));
+            out.detailScale[0] = x.scale[0], out.detailScale[1] = x.scale[1];
+        }
         out.first = d.first_index;
         out.count = d.index_count;
         out.flags = d.flags;
@@ -310,6 +328,7 @@ void Stop() {
     // ScriptHookV stops the game when a callback it never registered is unregistered.
     if (g_registered) presentCallbackUnregister(OnPresent);
     g_registered = false;
+    depthprobe::Uninstall();
     Hide();
     HideHud();
     vmrender::Release();
@@ -340,6 +359,41 @@ float Update(RuntimeBridge& runtime, const Input& in) {
         g_status = "viewmodel: no mesh";
         return 0.0f;
     }
+    // The Create-a-Class soldier: as he is, framed for his own field of view, over the whole screen (the camera
+    // keeps MW2's lens).
+    const bool soldier = (f.flags & CV_VM_SOLDIER) != 0;
+    if (soldier) {
+        // MW2's soldier in the world (third person): GTA's camera's field of view and clip planes, hidden behind
+        // GTA's scene.
+        const bool world = (f.flags & CV_VM_WORLD) != 0;
+        {
+            Lock lock;
+            g_published = GetTickCount64();
+            g_frame.visible = true;
+            g_frame.mesh = mesh;
+            g_frame.bones = g_bones;
+            g_frame.fovY = f.ads_zoom_fov > 0.0f ? f.ads_zoom_fov : CV_VM_SOLDIER_FOV_Y;
+            g_frame.light = in.key;
+            g_frame.ambient = in.ambient;
+            g_frame.scene = in.scene;
+            g_frame.sun = in.sun;
+            for (int a = 0; a < 3; ++a) g_frame.sunView[a] = in.sunView[a];
+            for (float& k : g_frame.keepOut) k = 0.0f;
+            g_frame.tracker = heartbeat::Screen{};
+            g_frame.fx.clear();
+            g_frame.world = world;
+            g_frame.soldier = true;
+            if (world) worldsoldier::Clip(g_frame.worldNear, g_frame.worldFar);
+            g_frame.shadow = world && worldsoldier::g_ownShadow;
+            g_frame.sun = in.sun;
+            for (int a = 0; a < 3; ++a) g_frame.sunView[a] = in.sunView[a];
+            if (world) worldsoldier::Plane(g_frame.plane);
+            if (world) worldsoldier::Feet(g_frame.feet);
+        }
+        g_tracker = false;
+        g_status = world ? "viewmodel: MW2's soldier in third person" : "viewmodel: class soldier";
+        return mw2input::VerticalFov(mw2input::LensFov(in.cgFov, 0.0f, 0.0f));
+    }
     // MW2's brass: the bones from brass_bone to the end; collapsed (nothing drawn) when it is off.
     if (!in.shellEject && f.brass_bone > 0 && f.brass_bone * 12 < g_bones.size())
         std::fill(g_bones.begin() + f.brass_bone * 12, g_bones.end(), 0.0f);
@@ -369,6 +423,11 @@ float Update(RuntimeBridge& runtime, const Input& in) {
         g_frame.light = in.key;
         g_frame.ambient = in.ambient;
         g_frame.scene = in.scene;
+        g_frame.sun = in.sun;
+        for (int a = 0; a < 3; ++a) g_frame.sunView[a] = in.sunView[a];
+        g_frame.world = false; // the gun in first person: never MW2's soldier's world view
+        g_frame.soldier = false;
+        g_frame.shadow = false;
         for (int k = 0; k < 4; ++k) g_frame.keepOut[k] = in.keepOut[k];
         g_frame.keepOutAlpha = in.keepOutAlpha;
         g_frame.tracker = in.tracker;

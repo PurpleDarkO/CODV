@@ -2,6 +2,7 @@
 
 #include "hud_render.h"
 #include "natives.h"
+#include "perk_rules.h"
 #include "tracers.h"
 
 #include <main.h>
@@ -95,8 +96,9 @@ float Ground(V3 at) {
 }
 
 void Explode(V3 at, int type, float radiusUnits, float shake) {
-    // GTA's blasts are about 5 m across at damage scale 1; MW2's radius scales it (within reason).
-    const float scale = std::clamp(radiusUnits * ksrules::kUnit / 5.0f, 0.5f, 3.0f);
+    // GTA's blasts are about 5 m across at damage scale 1; MW2's radius scales it (within reason). Danger Close
+    // Pro: the killstreaks hit twice as hard (perk_rules.h).
+    const float scale = std::clamp(radiusUnits * ksrules::kUnit / 5.0f, 0.5f, 3.0f) * perks::ExplosiveScale(perks::g_picks, true);
     Call<void>(gta::ADD_EXPLOSION, at.x, at.y, at.z, type, scale, TRUE, FALSE, shake, FALSE);
 }
 

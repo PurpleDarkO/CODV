@@ -26,8 +26,13 @@ use codv_mw2data::table::Row;
 use hud_iw4 as h;
 use std::path::Path;
 
+mod classes;
 mod feedback;
 mod hosttext;
+pub use classes::{
+    CLASSES as CLASS_COUNT, ClassScreen, DEATHSTREAKS as CLASS_DEATHSTREAKS, GROUPS as CLASS_GROUPS,
+    PERKS as CLASS_PERKS, Popup as ClassPopup, PopupKind as ClassPopupKind,
+};
 pub use hosttext::HostLine;
 pub use scorebar::HostBoard;
 mod javelin;
@@ -57,6 +62,8 @@ pub const QUAD_ADDITIVE: u32 = 4;
 /// MW2's splatter_alt: the image's alpha spread by the mask image's value against the quad's
 /// alpha (the blood overlay's intensity): low mask values show first.
 pub const QUAD_SPLATTER: u32 = 8;
+/// Drawn before the view model (the Create-a-Class backdrop behind MW2's soldier); the rest after it.
+pub const QUAD_UNDER: u32 = 16;
 
 /// What the weapon bar shows this frame.
 #[derive(Clone, Debug, Default)]
@@ -162,6 +169,10 @@ pub struct Mw2Hud {
     scavenger_time: Option<i32>,
     /// The host's own lines in MW2's fonts (a game mode's wave and time), as last sent, and when.
     host_lines: Vec<hosttext::HostLine>,
+    class_screen: Option<classes::ClassScreen>,
+    class_screen_at: i32,
+    /// The player's names for the custom classes (empty: MW2's CLASS_SLOTn).
+    class_names: [String; classes::CLASSES],
     host_lines_at: i32,
     /// A game mode's own count in the score bar (its kills, its wave, what is left), as last sent, and when.
     host_board: Option<(scorebar::HostBoard, i32)>,
@@ -231,6 +242,9 @@ impl Mw2Hud {
             streak_view: streaks::StreakView::default(),
             scavenger_time: None,
             host_lines: Vec::new(),
+            class_screen: None,
+            class_screen_at: 0,
+            class_names: Default::default(),
             host_lines_at: i32::MIN,
             host_board: None,
             board_notice: None,
@@ -350,6 +364,11 @@ impl Mw2Hud {
             return out;
         }
         let sp = h::ScreenPlacement::setup_fullscreen(view.width, view.height, 1.0);
+        // The host's Create-a-Class screen covers it all (MW2's menu background).
+        if self.class_screen_open() {
+            self.class_screen(&mut out, &sp);
+            return out;
+        }
         let ps = &player.ps;
         // A host cinematic has the view: only the splashes (a Juggernaut's title) over it.
         if view.cinematic {

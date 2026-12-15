@@ -240,7 +240,7 @@ void Release() {
     gpu.failed = false;
 }
 
-bool Present(IDXGISwapChain* sc, const Frame& frame) {
+bool Present(IDXGISwapChain* sc, const Frame& frame, Layer layer) {
     if (gpu.failed || !sc || !frame.visible) return false;
     ID3D11Device* device = nullptr;
     if (FAILED(sc->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device)))) return false;
@@ -272,12 +272,15 @@ bool Present(IDXGISwapChain* sc, const Frame& frame) {
         if (frame.images[i]) srv[i] = Upload(*frame.images[i], srgb);
         have[i] = srv[i] != nullptr;
     }
-    std::vector<Quad> quads = Layout(frame.hud, static_cast<float>(bd.Width), static_cast<float>(bd.Height), have);
+    std::vector<Quad> quads;
+    if (layer != kUnder) quads = Layout(frame.hud, static_cast<float>(bd.Width), static_cast<float>(bd.Height), have);
     // MW2's HUD on top (the weapon bar shows over the scope, as in MW2). Its images follow the three above.
     std::vector<ID3D11ShaderResourceView*> quadSrv(frame.quadImages.size(), nullptr);
     for (std::size_t i = 0; i < frame.quadImages.size(); ++i)
         if (frame.quadImages[i]) quadSrv[i] = Upload(*frame.quadImages[i], srgb);
     for (const CvHudQuad& h : frame.quads) {
+        const bool under = (h.flags & CV_HUD_QUAD_UNDER) != 0;
+        if ((layer == kUnder && !under) || (layer == kOver && under)) continue;
         const bool solid = (h.flags & CV_HUD_QUAD_SOLID) != 0;
         if (!solid && (h.image >= quadSrv.size() || !quadSrv[h.image])) continue;
         Quad q;

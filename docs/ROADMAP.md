@@ -82,7 +82,19 @@ GTA is the world. Every MW2 asset is read from the player's own copy at setup ti
 | Controller | The flashlight on Back + Y |
 | Story missions | The mission options sit together in the menu's Game section |
 
+## In 0.8.0
+
+| Area | What came |
+|---|---|
+| Third person | MW2's soldier in place of GTA's character: MW2's animation, lean, factions and his own shadow |
+| Create a Class | Every MW2 perk (Bling, One Man Army, Cold-Blooded, Scrambler, Ninja, SitRep added); factions; weapon sets' guns picked per key, applied at once with Space / Y |
+| Equipment | Tactical Insertion and Blast Shield |
+| Weapons | Take a fallen enemy's gun (hold F); a smooth weapon switch on the run; MW2's view bob |
+
 ## Next
+
+- MW2's death animation in third person.
+- The weapon swap: the held gun, the enemy's ammo, a pad button.
 
 - Movement tuning: the remaining small hitches at car corners and low fences.
 

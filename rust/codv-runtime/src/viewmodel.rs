@@ -6,6 +6,7 @@
 use crate::flash::{self, Flashes};
 use codv_engine::Mw2Player;
 use codv_engine::arms::GunFrame;
+use codv_engine::soldier::Soldier;
 use codv_engine::viewmodel::{self as v, Mesh, PlacementFacts, Rig, Timers};
 use codv_mw2data::table::{Row, Table};
 use codv_mw2data::vm;
@@ -35,6 +36,16 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Camouflage `camo`'s skin of `row`'s gun (`camo.N`: first person, world), when the setup imported it.
+fn camo_skin(row: &Row, camo: usize, world: bool) -> Option<&str> {
+    if camo == 0 {
+        return None;
+    }
+    let skins = row.s(&format!("camo.{camo}"));
+    let (view, world_skin) = skins.split_once(',').unwrap_or((skins, ""));
+    Some(if world { world_skin } else { view }).filter(|s| !s.is_empty())
+}
+
 impl Disk {
     // The locks are held only to look up and insert, never while reading or decoding.
     fn model(&self, name: &str) -> Result<Arc<vm::Model>, String> {
@@ -46,6 +57,26 @@ impl Disk {
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let m = Arc::new(vm::read_model(&bytes).map_err(|e| format!("{}: {e}", path.display()))?);
         Ok(Arc::clone(locked(&self.models).entry(key).or_insert(m)))
+    }
+
+    /// `base` with the materials of camouflage skin `skin` (a model of the same surfaces, imported without them).
+    fn skinned(&self, base: &str, skin: &str) -> Result<Arc<vm::Model>, String> {
+        let key = format!("{}+{}", base.to_ascii_lowercase(), skin.to_ascii_lowercase());
+        if let Some(m) = locked(&self.models).get(&key) {
+            return Ok(Arc::clone(m));
+        }
+        let (gun, s) = (self.model(base)?, self.model(skin)?);
+        if gun.surfaces.len() != s.surfaces.len() {
+            return Err(format!("{skin}: not a skin of {base}"));
+        }
+        let mut m = (*gun).clone();
+        // The skin's maps on the gun's own render states: a camouflage draws as the bare gun does (opaque, its
+        // depth and sort), only its look changes.
+        for (to, from) in m.surfaces.iter_mut().zip(&s.surfaces) {
+            let (state_bits, sort_key) = (std::mem::take(&mut to.material.state_bits), to.material.sort_key);
+            to.material = vm::Material { state_bits, sort_key, ..from.material.clone() };
+        }
+        Ok(Arc::clone(locked(&self.models).entry(key).or_insert(Arc::new(m))))
     }
 
     fn clip(&self, name: &str) -> Option<Arc<AnimClip>> {
@@ -147,7 +178,9 @@ pub struct Viewmodels {
     meshes: Vec<(u32, Arc<Mesh>)>,
     /// Each weapon keeps its mesh id: switching back to a gun reuses the mesh
     /// the host already holds instead of fetching and uploading it again.
-    weapon_mesh: HashMap<u32, u32>,
+    weapon_mesh: HashMap<(u32, usize), u32>,
+    /// The camouflage of the rig built (0 none).
+    rig_camo: usize,
     next_mesh_id: u32,
     bones: Vec<[f32; 12]>,
     /// MW2's view muzzle flashes, and where the held gun's comes out (its tag_flash, or tag_flash_silenced
@@ -173,6 +206,24 @@ pub struct Viewmodels {
     hit_fx: String,
     hit_tag: Option<usize>,
     hits: u32,
+    /// The Create-a-Class soldier (MW2's soldier holding the gun the screen shows): the gun, its pose, its mesh
+    /// id, this frame's bones and when it was last ticked; guns it could not be built for (logged once).
+    soldier: Option<(String, Soldier)>,
+    soldier_mesh: HashMap<String, u32>,
+    soldier_bones: Vec<[f32; 12]>,
+    soldier_failed: HashSet<String>,
+    /// Every faction's soldiers the import wrote (viewmodels/soldiers.txt), read the first time asked.
+    skins: Option<Vec<codv_mw2data::skins::Skin>>,
+    soldier_at: Option<std::time::Instant>,
+    /// Where he stands and the view's vertical field of view (None: codv_engine::soldier's own framing).
+    soldier_place: Option<([f32; 3], f32)>,
+    /// MW2's soldier in the world (third person): the gun and him, his skin in model space from the last step,
+    /// this frame's bones in the host's view, its field of view and when the host placed him.
+    world: Option<(String, Soldier)>,
+    world_skin: Vec<glam::Mat4>,
+    world_bones: Vec<[f32; 12]>,
+    world_fov: f32,
+    world_at: Option<std::time::Instant>,
 }
 
 impl Viewmodels {
@@ -202,6 +253,7 @@ impl Viewmodels {
             mesh_id: 0,
             meshes: Vec::new(),
             weapon_mesh: HashMap::new(),
+            rig_camo: 0,
             next_mesh_id: 0,
             bones: Vec::new(),
             flashes,
@@ -219,6 +271,18 @@ impl Viewmodels {
             hit_fx: String::new(),
             hit_tag: None,
             hits: 0,
+            soldier: None,
+            soldier_mesh: HashMap::new(),
+            soldier_bones: Vec::new(),
+            soldier_failed: HashSet::new(),
+            skins: None,
+            soldier_at: None,
+            soldier_place: None,
+            world: None,
+            world_skin: Vec::new(),
+            world_bones: Vec::new(),
+            world_fov: 50.0,
+            world_at: None,
         })
     }
 
@@ -238,13 +302,17 @@ impl Viewmodels {
     }
 
     /// The rig, and its brass copies (per brass model: the first copy's bone).
-    fn build(&self, id: u32, name: &str, dressed_as: &str) -> Result<(Rig, Vec<(String, usize)>), String> {
+    fn build(&self, id: u32, name: &str, dressed_as: &str, camo: usize) -> Result<(Rig, Vec<(String, usize)>), String> {
         let disk = &self.disk;
         let row = disk.rows.get(name).ok_or_else(|| format!("{name}: no viewmodel was imported"))?;
         // An underbarrel weapon shows its gun's parts (the gun's hidden tags: its sights, its silencer).
         let parts = disk.rows.get(dressed_as).unwrap_or(row);
         let hands = disk.model(row.s("hand_model"))?;
-        let gun = disk.model(row.s("gun_model"))?;
+        // The camouflage: the gun's surfaces with its camouflage skin's materials.
+        let gun = match camo_skin(row, camo, false) {
+            Some(skin) => disk.skinned(row.s("gun_model"), skin)?,
+            None => disk.model(row.s("gun_model"))?,
+        };
         let clips_of = |prefix: &str| -> Vec<_> {
             (0..v::SLOTS)
                 .map(|s| {
@@ -310,6 +378,7 @@ impl Viewmodels {
         id: u32,
         name: &str,
         dressed_as: &str,
+        camo: usize,
         player: &Mw2Player,
         frame: &GunFrame,
         dt: f32,
@@ -320,12 +389,13 @@ impl Viewmodels {
             self.clear_effects();
             return;
         }
-        if self.rig.as_ref().is_none_or(|r| r.weapon != id) {
+        if self.rig.as_ref().is_none_or(|r| r.weapon != id) || self.rig_camo != camo {
             self.rig = None;
+            self.rig_camo = camo;
             if self.failed.contains(&id) {
                 return;
             }
-            match self.build(id, name, dressed_as) {
+            match self.build(id, name, dressed_as, camo) {
                 Ok((rig, brass)) => {
                     let row = self.disk.rows.get(name);
                     let silenced = name.contains("silencer");
@@ -346,7 +416,8 @@ impl Viewmodels {
                         String::new()
                     };
                     self.brass = brass;
-                    let known = self.weapon_mesh.get(&id).copied().filter(|m| self.meshes.iter().any(|(k, _)| k == m));
+                    let known =
+                        self.weapon_mesh.get(&(id, camo)).copied().filter(|m| self.meshes.iter().any(|(k, _)| k == m));
                     if let Some(m) = known {
                         self.mesh_id = m;
                         self.rig = Some(rig);
@@ -358,7 +429,7 @@ impl Viewmodels {
                             self.meshes.remove(0);
                         }
                         self.meshes.push((self.mesh_id, Arc::clone(rig.mesh())));
-                        self.weapon_mesh.insert(id, self.mesh_id);
+                        self.weapon_mesh.insert((id, camo), self.mesh_id);
                         log(&format!(
                             "mw2: viewmodel {name}{}: {} bones, {} triangles, {} draws{}",
                             if rig.is_akimbo() { " (akimbo: a gun in each hand)" } else { "" },
@@ -491,6 +562,235 @@ impl Viewmodels {
         self.rig = None;
         self.bones.clear();
         self.clear_effects();
+    }
+
+    /// The Create-a-Class soldier holding `gun` (an MW2 weapon name, `ak47_acog_mp`, or a base name; `#N` after
+    /// it: camouflage N), posed on; None puts
+    /// him away. Built the first time a gun is shown (MW2's soldier, the gun's world model and stand pose from the
+    /// import: `soldier_body`, `soldier_head`, `world_model`, `pose_anim`).
+    /// `place`: his feet in the host's view (inches) and its vertical field of view; None: in front of the camera.
+    pub fn pose_soldier(&mut self, gun: Option<&str>, place: Option<([f32; 3], f32)>, log: &dyn Fn(&str)) {
+        self.soldier_place = place;
+        let Some(gun) = gun.filter(|g| !g.is_empty()) else {
+            self.soldier = None;
+            self.soldier_bones.clear();
+            self.soldier_at = None;
+            return;
+        };
+        let now = std::time::Instant::now();
+        let dt = self.soldier_at.map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.25));
+        self.soldier_at = Some(now);
+        if self.soldier.as_ref().is_none_or(|(g, _)| g != gun)
+            && let Some(s) = self.built(gun, "class soldier", log)
+        {
+            self.soldier = Some((gun.to_owned(), s));
+        }
+        match self.soldier.as_mut().filter(|(g, _)| g == gun) {
+            Some((_, s)) => {
+                s.tick(dt);
+                let at = self.soldier_place.map_or(codv_engine::soldier::PLACE, |(p, _)| p);
+                self.soldier_bones = s.skin(at);
+            }
+            None => self.soldier_bones.clear(),
+        }
+    }
+
+    /// MW2's soldier holding `gun` (`pose_soldier`'s names), his mesh among the view model's; None when he
+    /// cannot be built (logged once per gun).
+    fn built(&mut self, gun: &str, what: &str, log: &dyn Fn(&str)) -> Option<Soldier> {
+        if self.soldier_failed.contains(gun) {
+            return None;
+        }
+        let s = match self.build_soldier(gun, log) {
+            Ok(s) => s,
+            Err(e) => {
+                log(&format!("mw2: no {what} with {gun}: {e}"));
+                self.soldier_failed.insert(gun.to_owned());
+                return None;
+            }
+        };
+        let held = self.soldier_mesh.get(gun).is_some_and(|m| self.meshes.iter().any(|(k, _)| k == m));
+        if !held {
+            self.next_mesh_id = self.next_mesh_id.wrapping_add(1).max(1);
+            if self.meshes.len() >= MESHES {
+                // Never the view model's current mesh, nor a soldier shown.
+                let keep: Vec<u32> = [&self.soldier, &self.world]
+                    .iter()
+                    .filter_map(|s| s.as_ref().and_then(|(g, _)| self.soldier_mesh.get(g).copied()))
+                    .collect();
+                if let Some(i) = self.meshes.iter().position(|(m, _)| *m != self.mesh_id && !keep.contains(m)) {
+                    let (old, _) = self.meshes.remove(i);
+                    self.soldier_mesh.retain(|_, m| *m != old);
+                    self.weapon_mesh.retain(|_, m| *m != old);
+                }
+            }
+            self.meshes.push((self.next_mesh_id, Arc::clone(s.mesh())));
+            self.soldier_mesh.insert(gun.to_owned(), self.next_mesh_id);
+            log(&format!("mw2: {what} with {gun}: {} bones, {} triangles", s.bone_count(), s.mesh().indices.len() / 3));
+        }
+        Some(s)
+    }
+
+    /// MW2's soldier in the world in the player's place (third person): holding `gun` (`pose_soldier`'s names),
+    /// posed by `pose` (MW2's third-person animation on his DObj: `body::Character::pose_on`), after each step.
+    /// None puts him away.
+    pub fn pose_world(
+        &mut self,
+        gun: Option<&str>,
+        pose: &dyn Fn(&xmodel_runtime::DObj) -> Option<Vec<glam::Mat4>>,
+        log: &dyn Fn(&str),
+    ) {
+        let Some(gun) = gun.filter(|g| !g.is_empty()) else {
+            self.world = None;
+            self.world_skin.clear();
+            return;
+        };
+        if self.world.as_ref().is_none_or(|(g, _)| g != gun)
+            && let Some(s) = self.built(gun, "soldier", log)
+        {
+            self.world = Some((gun.to_owned(), s));
+        }
+        self.world_skin = match self.world.as_ref().filter(|(g, _)| g == gun) {
+            Some((_, s)) => pose(s.dobj()).map(|w| s.skin_posed(&w)).unwrap_or_default(),
+            None => Vec::new(),
+        };
+    }
+
+    /// Where the host's camera sees him: `model_to_view` (his model space to D3D view space, inches) and the
+    /// view's vertical field of view; None: not shown. Sent every frame he is.
+    pub fn place_world(&mut self, place: Option<(glam::Mat4, f32)>) {
+        match place {
+            Some((m, fov)) if !self.world_skin.is_empty() => {
+                self.world_bones = codv_engine::soldier::rows(&self.world_skin, m);
+                self.world_fov = fov;
+                self.world_at = Some(std::time::Instant::now());
+            }
+            _ => {
+                self.world_bones.clear();
+                self.world_at = None;
+            }
+        }
+    }
+
+    /// (mesh id, bones, vertical field of view) of MW2's soldier in the world, while the host places him.
+    pub fn world_frame(&self) -> Option<(u32, &[[f32; 12]], f32)> {
+        let (gun, _) = self.world.as_ref()?;
+        if self.world_at.is_none_or(|t| t.elapsed().as_millis() > 500) || self.world_bones.is_empty() {
+            return None;
+        }
+        Some((*self.soldier_mesh.get(gun)?, self.world_bones.as_slice(), self.world_fov))
+    }
+
+    /// The soldier of `faction` for a class carrying `primary` and `secondary` (MENU_GUNS base names), as
+    /// MW2 picks his body: `@body/head` to put after a gun's name for pose_soldier and pose_world ("": the
+    /// Create-a-Class soldier, `soldier_body`, when the import has no such soldier).
+    pub fn soldier_skin(&mut self, faction: u8, primary: &str, secondary: &str) -> String {
+        let dir = self.disk.dir.clone();
+        let skins = self.skins.get_or_insert_with(|| {
+            std::fs::read_to_string(dir.join("soldiers.txt"))
+                .map(|t| codv_mw2data::skins::parse_table(&t))
+                .unwrap_or_default()
+        });
+        let class =
+            codv_mw2data::skins::body_class(crate::arms::weapon_class(primary), crate::arms::weapon_class(secondary));
+        codv_mw2data::skins::pick(skins, faction, class)
+            .map(|s| format!("@{}/{}", s.body, s.head.as_deref().unwrap_or("-")))
+            .unwrap_or_default()
+    }
+
+    fn build_soldier(&self, gun: &str, log: &dyn Fn(&str)) -> Result<Soldier, String> {
+        // `@body/head`: a faction's soldier (soldier_skin) in place of the Create-a-Class one.
+        let (gun, skin) = match gun.split_once('@') {
+            Some((g, s)) => (g, s.split_once('/')),
+            None => (gun, None),
+        };
+        // `+back`: the class's Riot Shield stowed on his back while another gun is in hand.
+        let (gun, back) = match gun.strip_suffix("+back") {
+            Some(g) => (g, true),
+            None => (gun, false),
+        };
+        let (gun, camo) = match gun.split_once('#') {
+            Some((g, c)) => (g, c.parse::<usize>().unwrap_or(0)),
+            None => (gun, 0),
+        };
+        // A variant without an import of its own (no row, or no world model: an attachment pair the setup
+        // left out, such as the M21's ACOG + Thermal): the bare gun's model and pose, never no soldier.
+        let base = self.disk.rows.get(&format!("{}_mp", crate::arms::base_name(gun)));
+        let row = self
+            .disk
+            .rows
+            .get(gun)
+            .or_else(|| self.disk.rows.get(&format!("{gun}_mp")))
+            .or_else(|| {
+                // A pair MW2 has no weapon for (a class saved before the menu kept to MW2's pairs): either one alone.
+                let bare = gun.strip_suffix("_mp").unwrap_or(gun);
+                let base = crate::arms::base_name(bare);
+                bare.split('_').skip(1).find_map(|a| self.disk.rows.get(&format!("{base}_{a}_mp")))
+            })
+            .or(base)
+            .ok_or_else(|| format!("{gun}: not imported"))?;
+        let row = if row.s("world_model").is_empty() { base.unwrap_or(row) } else { row };
+        let (world, pose) = (row.s("world_model"), row.s("pose_anim"));
+        if world.is_empty() || pose.is_empty() {
+            return Err("no world model or pose (run the setup again)".into());
+        }
+        let (body, head) = match skin {
+            Some((b, h)) => (self.disk.model(b)?, if h == "-" { None } else { self.disk.model(h).ok() }),
+            None => (self.disk.model("soldier_body")?, self.disk.model("soldier_head").ok()),
+        };
+        // A camo the world model has no skin for keeps the plain gun rather than losing the soldier.
+        let model = match camo_skin(row, camo, true).map(|skin| self.disk.skinned(world, skin)) {
+            Some(Ok(m)) => m,
+            Some(Err(e)) => {
+                log(&format!("mw2: soldier's {gun} camo {camo}: {e}; the plain gun instead"));
+                self.disk.model(world)?
+            }
+            None => self.disk.model(world)?,
+        };
+        let clip = self.disk.clip(pose).ok_or_else(|| format!("{pose}: not imported"))?;
+        let hide: Vec<String> = row.s("hide_tags").split(',').filter(|t| !t.is_empty()).map(str::to_owned).collect();
+        // MW2 carries the Riot Shield on the left arm, and on the back when another gun is out.
+        let shield = crate::arms::base_name(gun) == "riotshield";
+        let stowed = if back {
+            self.disk
+                .rows
+                .get("riotshield_mp")
+                .map(|r| r.s("world_model"))
+                .filter(|w| !w.is_empty())
+                .and_then(|w| self.disk.model(w).ok())
+        } else {
+            None
+        };
+        Soldier::build(
+            &body,
+            head.as_deref(),
+            &model,
+            &hide,
+            crate::arms::is_akimbo(gun),
+            clip,
+            shield,
+            stowed.as_deref(),
+        )
+    }
+
+    /// The camouflages MW2 weapon `name` has skins of (bit N for CV_OPT_CAMO value N; 0 none).
+    pub fn camos(&self, name: &str) -> u32 {
+        let Some(row) = self.disk.rows.get(name) else { return 0 };
+        (1..=codv_mw2data::viewmodels::CAMOS.len())
+            .filter(|c| camo_skin(row, *c, false).is_some())
+            .fold(0, |bits, c| bits | 1 << c)
+    }
+
+    /// (mesh id, bones, vertical field of view) of the Create-a-Class soldier, while he is shown.
+    pub fn soldier_frame(&self) -> Option<(u32, &[[f32; 12]], f32)> {
+        let (gun, _) = self.soldier.as_ref()?;
+        // Gone with the screen: it is sent every frame while open.
+        if self.soldier_at.is_none_or(|t| t.elapsed().as_millis() > 500) {
+            return None;
+        }
+        let id = *self.soldier_mesh.get(gun)?;
+        let fov = self.soldier_place.map_or(codv_engine::soldier::FOV_Y, |(_, f)| f);
+        (!self.soldier_bones.is_empty()).then_some((id, self.soldier_bones.as_slice(), fov))
     }
 
     /// (mesh id, bones, ADS fraction, ADS zoom FOV) of the last tick.

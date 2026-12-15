@@ -11,6 +11,8 @@
 // gun's depth, added or blended as their materials say).
 #include "viewmodel_render.h"
 
+#include "depth_probe.h"
+
 #include "d3d11_saved_state.h"
 #include "host_util.h"
 #include "mw2_input.h"
@@ -19,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <cstring>
 #include <map>
 
@@ -36,6 +39,8 @@ void Logf(const char* fmt, A... a) {
 
 // How bright a sight's reticle shows (its texture's colour times this, added as light).
 constexpr float kReticleBrightness = 1.6f;
+// MW2's soldier's own shadow at full sun: how much of the ground's light it takes.
+constexpr float kShadowDarkness = 0.5f;
 // MW2's red for the reticles drawn from a grey mask (CV_VM_DRAW_TINT_RED: the red dot, the holographic's ring), in
 // linear light (the shader works linear and encodes at the end): about sRGB (255, 40, 25) at the dot's core.
 constexpr float kReticleRed[3] = {1.0f, 0.02f, 0.01f};
@@ -56,6 +61,12 @@ cbuffer Frame : register(b0) {
                     // w this surface is the screen (1) or not (0)
     float4 trkUv;   // the screen's UV bounds (u0, v0, u1, v1)
     float4 dots[16]; // s across, t down, brightness
+    float4 detail;   // xy: the detail map's tiling, z: has a detail map
+    float4 world;    // GTA's scene depth to hide behind: x near, y far (metres), z on, w multisampled
+    float4 look;     // x: the specular highlight's strength (MW2's soldier's cloth takes far less than a gun)
+    float4 plane;    // (unused)
+    float4 shade;    // x: the shadow map's pass (depth from the sun), y: the shadow's darkness, zw: the screen's size
+    row_major float4x4 lightMat; // view space (inches) to the sun's shadow map (x, y -1..1; z 0..1)
 };
 cbuffer Bones : register(b1) { float4 rows[768]; };
 struct VSIn {
@@ -64,6 +75,7 @@ struct VSIn {
 };
 struct VSOut {
     float4 pos : SV_Position; float3 nrm : NORMAL; float3 tan : TANGENT; float3 bit : BINORMAL; float2 uv : TEXCOORD0;
+    float depth : TEXCOORD1; // view space z (inches)
 };
 float3 Xp(uint b, float3 p) { return float3(dot(rows[b*3], float4(p,1)), dot(rows[b*3+1], float4(p,1)), dot(rows[b*3+2], float4(p,1))); }
 float3 Xv(uint b, float3 v) { return float3(dot(rows[b*3].xyz, v), dot(rows[b*3+1].xyz, v), dot(rows[b*3+2].xyz, v)); }
@@ -75,15 +87,30 @@ VSOut VsMain(VSIn i) {
         if (w[k] > 0) { p += w[k] * Xp(i.bones[k], i.pos); n += w[k] * Xv(i.bones[k], i.nrm); t += w[k] * Xv(i.bones[k], i.tan.xyz); }
     }
     VSOut o;
-    o.pos = mul(proj, float4(p, 1));
+    // The shadow map's pass: seen from the sun (an orthographic box around him).
+    o.pos = shade.x > 0 ? mul(lightMat, float4(p, 1)) : mul(proj, float4(p, 1));
     o.nrm = normalize(n);
     o.tan = normalize(t - o.nrm * dot(o.nrm, t));
     o.bit = cross(o.nrm, o.tan) * (i.tan.w < 0 ? -1.0 : 1.0);
     o.uv = i.uv;
+    o.depth = p.z;
     return o;
 }
 Texture2D colorMap : register(t0);
 Texture2D normalMap : register(t1);
+Texture2D detailMap : register(t2);
+Texture2D<float> sceneDepth : register(t3);
+Texture2DMS<float> sceneDepthMs : register(t4);
+// GTA's scene in front of this pixel (reversed depth, 1 near, 0 far, against its clip planes): hidden there.
+bool Behind(float4 pos, float z) {
+    if (world.z <= 0) return false;
+    int2 px = int2(pos.xy);
+    float d = world.w > 0 ? sceneDepthMs.Load(px, 0) : sceneDepth.Load(int3(px, 0));
+    if (d <= 0) return false; // the sky
+    float n = world.x, f = world.y;
+    float scene = n * f / (d * (f - n) + n);
+    return scene < z / 39.3700787 - 0.03;
+}
 SamplerState samp : register(s0);
 float3 Encode(float3 c) {
     c = saturate(c);
@@ -120,13 +147,47 @@ float3 Tracker(float2 uv, float3 glass) {
     }
     return c;
 }
+// His shadow on GTA's world: each screen pixel's point (from GTA's depth) looked up in his shadow map, seen
+// from the sun; behind him from there, it is darkened (3x3 samples: a soft edge). Any ground: slopes, steps,
+// walls and roofs alike.
+Texture2D<float> shadowMap : register(t5);
+float4 ShadowVs(uint id : SV_VertexID) : SV_Position {
+    float2 t = float2((id << 1) & 2, id & 2);
+    return float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 ShadowPs(float4 pos : SV_Position) : SV_Target {
+    int2 px = int2(pos.xy);
+    float d = world.w > 0 ? sceneDepthMs.Load(px, 0) : sceneDepth.Load(int3(px, 0));
+    if (d <= 0) discard; // the sky
+    float n = world.x, f = world.y;
+    float z = n * f / (d * (f - n) + n) * 39.3700787; // inches
+    float2 ndc = float2(pos.x / shade.z * 2 - 1, 1 - pos.y / shade.w * 2);
+    float3 v = float3(ndc.x * z / proj._11, ndc.y * z / proj._22, z);
+    float4 l = mul(lightMat, float4(v, 1));
+    if (any(abs(l.xy) >= 0.99) || l.z <= 0 || l.z >= 1) discard;
+    float2 uv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5) * 1024;
+    float lit = 0;
+    [unroll] for (int y = -1; y <= 1; ++y)
+        [unroll] for (int x = -1; x <= 1; ++x)
+            lit += (l.z - 0.004 > shadowMap.Load(int3(int2(uv) + int2(x, y), 0))) ? 1 : 0;
+    if (lit <= 0) discard;
+    return float4(0, 0, 0, shade.y * lit / 9);
+}
 float4 PsMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
+    if (Behind(i.pos, i.depth)) discard;
     float4 albedo = colorMap.Sample(samp, i.uv);
     if (trk.w > 0) {
         // The heartbeat screen glows with its own display, unlit.
         float3 t = Tracker(i.uv, albedo.rgb);
         if (params.y == 0) t = Encode(t);
         return float4(t, KeepOut(i.pos.xy));
+    }
+    // MW2's detail map (its camouflage pattern, a paint grain), tiled over the colour map: twice it, multiplied,
+    // where the colour map's alpha lets it (the alpha is its mask, not transparency: the surface stays opaque).
+    if (detail.z > 0) {
+        const float3 d = detailMap.Sample(samp, i.uv * detail.xy).rgb * 2;
+        albedo.rgb = lerp(albedo.rgb, albedo.rgb * d, albedo.a);
+        albedo.a = 1;
     }
     if (params.z > 0 && albedo.a < 0.5) discard;
     if (extra.w > 0) {
@@ -151,7 +212,7 @@ float4 PsMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
     // A cool sky from above, a warm bounce from below.
     float hemi = lerp(0.6, 1.0, n.y * 0.5 + 0.5);
     float3 v = float3(0, 0, -1);
-    float spec = pow(saturate(dot(reflect(-l, n), -v)), 24) * 0.25 * light.w;
+    float spec = pow(saturate(dot(reflect(-l, n), -v)), 24) * 0.25 * light.w * look.x;
     float3 c = albedo.rgb * (params.x * hemi + diffuse) + spec;
     if (params.y == 0) c = Encode(c);
     return float4(c, (extra.x > 0 ? 1 : albedo.a) * KeepOut(i.pos.xy));
@@ -211,13 +272,21 @@ struct Constants {
     float trk[4];
     float trkUv[4];
     float dots[heartbeat::kMaxDots][4];
+    float detail[4];
+    float world[4];
+    float look[4];
+    float plane[4];
+    float shade[4];
+    float lightMat[16];
 };
-static_assert(sizeof(Constants) == 432 && heartbeat::kMaxDots == 16);
+static_assert(sizeof(Constants) == 576 && heartbeat::kMaxDots == 16);
 // The gun under GTA's radar fades in over this many pixels from the box's edge (Frame::keepOutAlpha).
 constexpr float kKeepOutSoftPx = 24.0f;
 
 constexpr float kNear = 1.0f;    // inches: the view model sits a hand's width from the eye
 constexpr float kFar = 1000.0f;
+// MW2's soldier in the world: from a hand's width to 250 m.
+constexpr float kWorldNear = 4.0f, kWorldFar = 10000.0f;
 
 struct GpuTexture {
     ID3D11ShaderResourceView* srv = nullptr;
@@ -242,6 +311,13 @@ struct Gpu {
     ID3D11RasterizerState* raster = nullptr;
     ID3D11DepthStencilState* depthWrite = nullptr;
     ID3D11DepthStencilState* depthTest = nullptr;
+    ID3D11DepthStencilState* depthShadow = nullptr; // the shadow map: depth from the sun (LESS, written)
+    ID3D11DepthStencilState* depthOff = nullptr;    // the shadow laid over the screen (no depth)
+    ID3D11VertexShader* shadowVs = nullptr;
+    ID3D11PixelShader* shadowPs = nullptr;
+    ID3D11Texture2D* shadowTex = nullptr; // 1024 x 1024 R32 depth, MW2's soldier seen from the sun
+    ID3D11DepthStencilView* shadowDsv = nullptr;
+    ID3D11ShaderResourceView* shadowSrv = nullptr;
     ID3D11SamplerState* sampler = nullptr;
     ID3D11ShaderResourceView* white = nullptr;
     ID3D11Texture2D* depthTex = nullptr;
@@ -400,6 +476,13 @@ void ReleaseAll() {
     SafeRelease(gpu.depthWrite);
     SafeRelease(gpu.raster);
     SafeRelease(gpu.blend);
+    SafeRelease(gpu.depthShadow);
+    SafeRelease(gpu.depthOff);
+    SafeRelease(gpu.shadowVs);
+    SafeRelease(gpu.shadowPs);
+    SafeRelease(gpu.shadowSrv);
+    SafeRelease(gpu.shadowDsv);
+    SafeRelease(gpu.shadowTex);
     SafeRelease(gpu.glow);
     SafeRelease(gpu.add);
     SafeRelease(gpu.fxVb);
@@ -536,6 +619,44 @@ bool Buffer(UINT bytes, UINT bind, D3D11_USAGE usage, const void* init, ID3D11Bu
     return SUCCEEDED(gpu.device->CreateBuffer(&d, init ? &s : nullptr, &out));
 }
 
+// MW2's soldier's shadow map and its passes; without them he draws with no shadow of his own.
+void CreateShadowObjects(ID3D11Device* device) {
+    ID3DBlob* vs = Compile("ShadowVs", "vs_5_0");
+    ID3DBlob* ps = Compile("ShadowPs", "ps_5_0");
+    bool ok = vs && ps &&
+              SUCCEEDED(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &gpu.shadowVs)) &&
+              SUCCEEDED(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &gpu.shadowPs));
+    if (vs) vs->Release();
+    if (ps) ps->Release();
+    if (ok) {
+        D3D11_TEXTURE2D_DESC t{};
+        t.Width = t.Height = 1024;
+        t.MipLevels = t.ArraySize = 1;
+        t.Format = DXGI_FORMAT_R32_TYPELESS;
+        t.SampleDesc.Count = 1;
+        t.Usage = D3D11_USAGE_DEFAULT;
+        t.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        ok = SUCCEEDED(device->CreateTexture2D(&t, nullptr, &gpu.shadowTex));
+        D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+        dv.Format = DXGI_FORMAT_D32_FLOAT;
+        dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        ok = ok && SUCCEEDED(device->CreateDepthStencilView(gpu.shadowTex, &dv, &gpu.shadowDsv));
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = DXGI_FORMAT_R32_FLOAT;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+        ok = ok && SUCCEEDED(device->CreateShaderResourceView(gpu.shadowTex, &sv, &gpu.shadowSrv));
+    }
+    if (!ok) {
+        SafeRelease(gpu.shadowSrv);
+        SafeRelease(gpu.shadowDsv);
+        SafeRelease(gpu.shadowTex);
+        SafeRelease(gpu.shadowVs);
+        SafeRelease(gpu.shadowPs);
+        Logf("CODV viewmodel: no shadow for MW2's soldier (its shadow map could not be made)");
+    }
+}
+
 bool CreateDeviceObjects(ID3D11Device* device) {
     gpu.device = device;
     gpu.device->AddRef();
@@ -595,6 +716,13 @@ bool CreateDeviceObjects(ID3D11Device* device) {
         ok = SUCCEEDED(device->CreateDepthStencilState(&d, &gpu.depthWrite));
         d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
         ok = ok && SUCCEEDED(device->CreateDepthStencilState(&d, &gpu.depthTest));
+        d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+        d.DepthFunc = D3D11_COMPARISON_LESS;
+        ok = ok && SUCCEEDED(device->CreateDepthStencilState(&d, &gpu.depthShadow));
+        d.DepthEnable = FALSE;
+        d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        ok = ok && SUCCEEDED(device->CreateDepthStencilState(&d, &gpu.depthOff));
+        CreateShadowObjects(device);
     }
     if (ok) {
         D3D11_SAMPLER_DESC s{};
@@ -705,6 +833,7 @@ bool UploadMesh(const Mesh& m) {
     for (const Draw& d : m.draws) {
         use(d.color, true);
         use(d.normal, false);
+        use(d.detail, true);
     }
     gpu.meshId = m.id;
     gpu.meshes[m.id] = Gpu::GpuMesh{vb, ib, gpu.meshSrv, gpu.frame};
@@ -752,10 +881,10 @@ void ViewFormat(DXGI_FORMAT f, DXGI_FORMAT& view, bool& srgb) {
 }
 
 // Row-major perspective for column vectors (clip = proj * view position), D3D depth 0..1.
-void Projection(float fovYDeg, float aspect, float m[16]) {
+void Projection(float fovYDeg, float aspect, float m[16], float nearIn = kNear, float farIn = kFar) {
     const float ky = 1.0f / std::tan(fovYDeg * 3.14159265f / 360.0f);
     const float kx = ky / (aspect > 0.0f ? aspect : 1.0f);
-    const float a = kFar / (kFar - kNear), b = -kNear * kFar / (kFar - kNear);
+    const float a = farIn / (farIn - nearIn), b = -nearIn * farIn / (farIn - nearIn);
     std::memset(m, 0, 16 * sizeof(float));
     m[0] = kx;
     m[5] = ky;
@@ -787,6 +916,102 @@ void Warm(IDXGISwapChain* sc, const dds::Texture& t, bool srgb) {
     if (gpu.device->GetDeviceRemovedReason() != S_OK) return;
     Upload(t, srgb);
 }
+
+namespace {
+// The sun's box around MW2's soldier, in the camera's view space (inches): centred on his middle, his size
+// across, deep enough for him whole. Rows: x and y across (-1..1), z along the sun's rays (0..1).
+bool LightMatrix(const float sun[3], const float plane[4], const float feet[3], float out[16]) {
+    float f[3] = {-sun[0], -sun[1], -sun[2]}; // the rays' way
+    const float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    if (fl < 1e-4f) return false;
+    for (float& a : f) a /= fl;
+    const float* n = plane; // his up
+    float r[3] = {f[1] * n[2] - f[2] * n[1], f[2] * n[0] - f[0] * n[2], f[0] * n[1] - f[1] * n[0]};
+    float rl = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+    if (rl < 1e-3f) { // the sun straight overhead
+        r[0] = 1, r[1] = 0, r[2] = 0;
+        rl = 1;
+    }
+    for (float& a : r) a /= rl;
+    // Up = forward x right: (right, up, forward) as the camera's own view space is laid out (right x up = forward).
+    const float u[3] = {f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]};
+    // His middle: 36 inches up from his feet.
+    const float c[3] = {feet[0] + n[0] * 36.0f, feet[1] + n[1] * 36.0f, feet[2] + n[2] * 36.0f};
+    constexpr float kHalf = 64.0f, kDepth = 400.0f;
+    const float* rows[2] = {r, u};
+    for (int row = 0; row < 2; ++row) {
+        const float* a = rows[row];
+        out[row * 4 + 0] = a[0] / kHalf, out[row * 4 + 1] = a[1] / kHalf, out[row * 4 + 2] = a[2] / kHalf;
+        out[row * 4 + 3] = -(a[0] * c[0] + a[1] * c[1] + a[2] * c[2]) / kHalf;
+    }
+    out[8] = f[0] / (2 * kDepth), out[9] = f[1] / (2 * kDepth), out[10] = f[2] / (2 * kDepth);
+    out[11] = 0.5f - (f[0] * c[0] + f[1] * c[1] + f[2] * c[2]) / (2 * kDepth);
+    out[12] = out[13] = out[14] = 0.0f, out[15] = 1.0f;
+    return true;
+}
+
+// The shadow's state in the log when it changes (drawn, or why not).
+void ShadowStatus(const char* why) {
+    static std::string last;
+    const std::string now = why ? why : "drawn";
+    if (now == last) return;
+    last = now;
+    Logf("CODV viewmodel: MW2's soldier's shadow: %s", now.c_str());
+}
+
+// Returns why the shadow was not drawn (null: drawn).
+const char* ShadowPass(ID3D11DeviceContext* c, Constants& k, const Frame& frame, const Mesh& mesh, float key,
+                       const D3D11_TEXTURE2D_DESC& bd, const float factor[4], ID3D11RenderTargetView* rtv) {
+    if (!LightMatrix(k.light, frame.plane, frame.feet, k.lightMat)) return "no light direction";
+    // Below the horizon of his ground: no shadow.
+    if (frame.plane[0] * k.light[0] + frame.plane[1] * k.light[1] + frame.plane[2] * k.light[2] < 0.1f)
+        return "the sun below his horizon";
+    D3D11_MAPPED_SUBRESOURCE m;
+    // 1. His depth from the sun.
+    ID3D11ShaderResourceView* none[1] = {nullptr};
+    c->PSSetShaderResources(5, 1, none);
+    c->OMSetRenderTargets(0, nullptr, gpu.shadowDsv);
+    c->ClearDepthStencilView(gpu.shadowDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    D3D11_VIEWPORT sv{0.0f, 0.0f, 1024.0f, 1024.0f, 0.0f, 1.0f};
+    c->RSSetViewports(1, &sv);
+    c->OMSetDepthStencilState(gpu.depthWrite, 0);
+    c->PSSetShader(nullptr, nullptr, 0);
+    k.shade[0] = 1.0f;
+    if (SUCCEEDED(c->Map(gpu.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        std::memcpy(m.pData, &k, sizeof(k));
+        c->Unmap(gpu.cb, 0);
+        for (const Draw& d : mesh.draws) {
+            if (d.count == 0 || (d.flags & (CV_VM_DRAW_EMISSIVE | CV_VM_DRAW_BLEND)) != 0) continue;
+            c->DrawIndexed(d.count, d.first, 0);
+        }
+    }
+    k.shade[0] = 0.0f;
+    // 2. Laid over GTA's world on the screen.
+    c->OMSetRenderTargets(1, &rtv, gpu.dsv);
+    D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(bd.Width), static_cast<float>(bd.Height), 0.0f, 1.0f};
+    c->RSSetViewports(1, &vp);
+    k.shade[1] = kShadowDarkness * std::clamp(key, 0.0f, 1.0f);
+    k.shade[2] = static_cast<float>(bd.Width), k.shade[3] = static_cast<float>(bd.Height);
+    if (SUCCEEDED(c->Map(gpu.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        std::memcpy(m.pData, &k, sizeof(k));
+        c->Unmap(gpu.cb, 0);
+        c->OMSetBlendState(gpu.blend, factor, 0xFFFFFFFFu);
+        c->OMSetDepthStencilState(gpu.depthOff, 0);
+        c->IASetInputLayout(nullptr);
+        c->VSSetShader(gpu.shadowVs, nullptr, 0);
+        c->PSSetShader(gpu.shadowPs, nullptr, 0);
+        c->PSSetShaderResources(5, 1, &gpu.shadowSrv);
+        c->Draw(3, 0);
+        c->PSSetShaderResources(5, 1, none);
+    }
+    // Back to his own passes.
+    c->IASetInputLayout(gpu.layout);
+    c->VSSetShader(gpu.vs, nullptr, 0);
+    c->PSSetShader(gpu.ps, nullptr, 0);
+    return nullptr;
+}
+
+} // namespace
 
 bool Present(IDXGISwapChain* sc, const Frame& frame) {
     if (gpu.failed || !sc || !frame.visible || !frame.mesh || frame.bones.size() < 12) return false;
@@ -850,9 +1075,30 @@ bool Present(IDXGISwapChain* sc, const Frame& frame) {
         std::memcpy(m.pData, frame.bones.data(), boneCount * 12 * sizeof(float));
         c->Unmap(gpu.bones, 0);
         Constants k{};
-        Projection(frame.fovY, static_cast<float>(bd.Width) / static_cast<float>(bd.Height), k.proj);
-        // Light from above, a little to the right and behind the eye (view space: x right, y up, z forward).
-        const float l[3] = {0.35f, 0.8f, -0.45f};
+        // MW2's soldier (cloth and skin, no specular maps read): a faint sheen, not a gun's gloss.
+        k.look[0] = frame.soldier ? 0.15f : 1.0f;
+        const float aspect = static_cast<float>(bd.Width) / static_cast<float>(bd.Height);
+        if (frame.world) {
+            const float fovY = frame.fovY;
+            Projection(fovY, aspect, k.proj, kWorldNear, kWorldFar);
+        } else {
+            Projection(frame.fovY, aspect, k.proj);
+        }
+        // MW2's soldier in the world: GTA's scene depth (the back buffer's size) hides him where it is nearer.
+        ID3D11ShaderResourceView* scene[2] = {nullptr, nullptr};
+        if (frame.world) {
+            const depthprobe::Scene d = depthprobe::Current();
+            if (d.srv && d.width == bd.Width && d.height == bd.Height) {
+                scene[d.samples > 1 ? 1 : 0] = d.srv;
+                k.world[0] = frame.worldNear, k.world[1] = frame.worldFar, k.world[2] = 1.0f;
+                k.world[3] = d.samples > 1 ? 1.0f : 0.0f;
+            }
+        }
+        c->PSSetShaderResources(3, 2, scene);
+        // GTA's sun (sun_light.h), else light from above, a little to the right and behind the eye (view space:
+        // x right, y up, z forward).
+        const float l[3] = {frame.sun ? frame.sunView[0] : 0.35f, frame.sun ? frame.sunView[1] : 0.8f,
+                            frame.sun ? frame.sunView[2] : -0.45f};
         const float len = std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
         k.light[0] = l[0] / len;
         k.light[1] = l[1] / len;
@@ -892,6 +1138,19 @@ bool Present(IDXGISwapChain* sc, const Frame& frame) {
             if (ko[3] >= 1.0f) k.keep[3] = 1e6f;
         }
         k.extra[1] = kKeepOutSoftPx, k.extra[2] = std::clamp(frame.keepOutAlpha, 0.0f, 1.0f);
+        // MW2's soldier's own shadow: his depth seen from the sun into the shadow map, then every screen pixel of
+        // GTA's world behind him from there darkened (darker the more the sun shines on him). Then he draws.
+        if (frame.world && frame.shadow) {
+            const char* why = nullptr;
+            if (!(gpu.shadowSrv && gpu.shadowVs && gpu.shadowPs)) {
+                why = "no shadow map (see above)";
+            } else if (k.world[2] <= 0.0f) {
+                why = "GTA's scene depth not found this frame";
+            } else {
+                why = ShadowPass(c, k, frame, mesh, lit.key, bd, factor, rtv);
+            }
+            ShadowStatus(why);
+        }
         // Opaque surfaces, then the blended ones without depth writes, then the sights' reticles as light.
         for (int pass = 0; pass < 3; ++pass) {
             const bool blendPass = pass == 1, lightPass = pass == 2;
@@ -903,13 +1162,15 @@ bool Present(IDXGISwapChain* sc, const Frame& frame) {
                 const bool light = (d.flags & CV_VM_DRAW_EMISSIVE) != 0;
                 if (light != lightPass || d.count == 0) continue;
                 if (!lightPass && ((d.flags & CV_VM_DRAW_BLEND) != 0) != blendPass) continue;
-                ID3D11ShaderResourceView* srv[2] = {gpu.white, nullptr};
+                ID3D11ShaderResourceView* srv[3] = {gpu.white, nullptr, nullptr};
                 if (d.color >= 0 && static_cast<std::size_t>(d.color) * 2 < gpu.meshSrv.size() && gpu.meshSrv[d.color * 2])
                     srv[0] = gpu.meshSrv[d.color * 2];
                 if (d.normal >= 0 && static_cast<std::size_t>(d.normal) * 2 + 1 < gpu.meshSrv.size())
                     srv[1] = gpu.meshSrv[d.normal * 2 + 1];
                 k.params[2] = (d.flags & CV_VM_DRAW_ALPHA_TEST) ? 1.0f : 0.0f;
                 k.params[3] = srv[1] ? 1.0f : 0.0f;
+                if (d.detail >= 0 && static_cast<std::size_t>(d.detail) * 2 < gpu.meshSrv.size()) srv[2] = gpu.meshSrv[d.detail * 2];
+                k.detail[0] = d.detailScale[0], k.detail[1] = d.detailScale[1], k.detail[2] = srv[2] ? 1.0f : 0.0f;
                 const bool red = (d.flags & CV_VM_DRAW_TINT_RED) != 0;
                 for (int ch = 0; ch < 3; ++ch) k.tint[ch] = red ? kReticleRed[ch] : 1.0f;
                 k.tint[3] = kReticleCover;
@@ -928,7 +1189,7 @@ bool Present(IDXGISwapChain* sc, const Frame& frame) {
                 if (FAILED(c->Map(gpu.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) continue;
                 std::memcpy(m.pData, &k, sizeof(k));
                 c->Unmap(gpu.cb, 0);
-                c->PSSetShaderResources(0, 2, srv);
+                c->PSSetShaderResources(0, 3, srv);
                 c->DrawIndexed(d.count, d.first, 0);
                 drawn = true;
             }

@@ -563,6 +563,8 @@ pub struct Gunner {
     grenade_time_left: i32,
     /// Spare ammunition times this (CODV's AmmoScale; MW2 is 1).
     reserve_scale: f32,
+    /// MW2's Bandolier (Scavenger Pro): the guns spawn with their max ammo (perks::bandolier_stock).
+    bandolier: bool,
     /// This frame's usercmd forward / right move (the aim spread grows while moving).
     moves: (i8, i8),
     loadout: Vec<u32>,
@@ -621,6 +623,7 @@ impl Gunner {
             off_hand_index: 0,
             grenade_time_left: 0,
             reserve_scale: 1.0,
+            bandolier: false,
             moves: (0, 0),
             loadout,
             alternates,
@@ -643,10 +646,41 @@ impl Gunner {
     pub fn with_reserve_scale(mut self, arsenal: &Arsenal, scale: f32) -> Gunner {
         self.reserve_scale = scale.clamp(0.0, 100.0);
         for (id, _, stock) in &mut self.ammo {
-            let (_, _, s) = w::spawn_clip_stock(&arsenal.gun(*id).unwrap().facts, 0);
-            *stock = (s as f32 * self.reserve_scale).round() as i32;
+            *stock = Self::spawn_stock(arsenal, *id, self.bandolier, self.reserve_scale);
         }
         self
+    }
+
+    /// MW2's Bandolier (Scavenger Pro) on or off; before `with_reserve_scale`, which fills the guns.
+    pub fn with_bandolier(mut self, on: bool) -> Gunner {
+        self.bandolier = on;
+        self
+    }
+
+    /// Bandolier picked or dropped now: picked, every carried gun tops up to its max ammo at once.
+    pub fn set_bandolier(&mut self, arsenal: &Arsenal, on: bool) {
+        self.bandolier = on;
+        if on {
+            self.refill_stock(arsenal);
+        }
+    }
+
+    /// A carried gun's spare rounds at spawn, times the reserve scale.
+    fn spawn_stock(arsenal: &Arsenal, id: u32, bandolier: bool, scale: f32) -> i32 {
+        let f = &arsenal.gun(id).unwrap().facts;
+        let (_, _, s) = w::spawn_clip_stock(f, 0);
+        (crate::perks::bandolier_stock(s, f.max_ammo, f.weap_class, bandolier) as f32 * scale).round() as i32
+    }
+
+    /// Every carried gun's spare rounds back up to their spawn count (none taken away).
+    fn refill_stock(&mut self, arsenal: &Arsenal) {
+        for (id, _, stock) in &mut self.ammo {
+            *stock = Self::spawn_stock(arsenal, *id, self.bandolier, self.reserve_scale).max(*stock);
+        }
+        let held = self.hands[0].weapon;
+        if let Some(&(_, _, s)) = self.ammo.iter().find(|a| a.0 == held) {
+            self.hands[0].stock = s;
+        }
     }
 
     /// Carrying `count` of the thrown grenade `name` (MW2's frag button).
@@ -686,6 +720,22 @@ impl Gunner {
         if let Some(&id) = self.loadout.get(slot) {
             self.want = id;
             self.alt_switch = false;
+        }
+    }
+    /// MW2's giveMaxAmmo on loadout gun `slot`: its spare rounds up to its max ammo (times the reserve scale).
+    pub fn give_max_ammo(&mut self, arsenal: &Arsenal, slot: usize) {
+        let Some(&id) = self.loadout.get(slot) else { return };
+        let Some(g) = arsenal.gun(id) else { return };
+        let full = (g.facts.max_ammo.max(0) as f32 * self.reserve_scale).round() as i32;
+        for (gun, _, stock) in &mut self.ammo {
+            if *gun == id {
+                *stock = (*stock).max(full);
+            }
+        }
+        if self.hands[0].weapon == id
+            && let Some(&(_, _, s)) = self.ammo.iter().find(|a| a.0 == id)
+        {
+            self.hands[0].stock = s;
         }
     }
     /// Asks for the next weapon in the loadout (from an underbarrel weapon: the one after its gun).
@@ -798,9 +848,9 @@ impl Gunner {
     pub fn refill(&mut self, arsenal: &Arsenal) {
         self.left_clips.clear();
         for (id, clip, stock) in &mut self.ammo {
-            let (c, _, s) = w::spawn_clip_stock(&arsenal.gun(*id).unwrap().facts, 0);
+            let (c, _, _) = w::spawn_clip_stock(&arsenal.gun(*id).unwrap().facts, 0);
             *clip = (*clip).max(c);
-            *stock = ((s as f32 * self.reserve_scale).round() as i32).max(*stock);
+            *stock = Self::spawn_stock(arsenal, *id, self.bandolier, self.reserve_scale).max(*stock);
         }
         let held = self.hands[0].weapon;
         if let Some(&(_, c, s)) = self.ammo.iter().find(|a| a.0 == held) {
@@ -945,6 +995,11 @@ impl Gunner {
             e_flags: ps.e_flags,
             last_weapon_hand: last_hand,
             f_weapon_pos_frac: ps.f_weapon_pos_frac,
+            // MW2's perks the player picked (crate::perks): Sleight of Hand's reload and aim-in, Lightweight's
+            // sprint recovery.
+            perks0: ps.perks[0],
+            perks1: ps.perks[1],
+            perk_weap_reload_multiplier: w::PERK_WEAP_RELOAD_MULTIPLIER_DEFAULT,
             is_in_air: ps.ground_entity_num == playerstate_iw4::ENTITYNUM_NONE,
             cmd_weapon_owned: self.loadout.contains(&target) || self.alternates.contains(&target),
             alternate_switch: self.alt_switch,
@@ -993,6 +1048,20 @@ impl Gunner {
             cmd.offhand.inventory[1] = r;
         }
         let events = w::weapon_hands(&mut self.hands, &facts, &mut cmd, last_hand);
+        // A switch begun mid-sprint: weapon_iw4 (PM_BeginWeaponChange) leaves the sprint's anim playing through
+        // the drop, so the gun held at the sprint's pose cuts straight to the next gun's raise. CODV plays the
+        // drop out of the sprint (the view model blends into it), for a drop-then-raise switch on the run too.
+        if cmd.pm_flags & pm_flags::SPRINTING != 0 {
+            for (h, event) in events.iter().flatten() {
+                if matches!(event, w::WeaponTickEvent::PutawayStarted)
+                    && let Some(hand) = self.hands.get_mut(*h as usize)
+                {
+                    let quick = hand.weaponstate == w::WeaponState::DroppingQuick as i32;
+                    let drop = if quick { w::weap_anim_event::QUICK_DROP } else { w::weap_anim_event::DROP };
+                    w::start_weapon_anim(&mut hand.weap_anim, drop);
+                }
+            }
+        }
         self.off_hand_index = cmd.offhand.off_hand_index;
         self.grenade_time_left = cmd.offhand.grenade_time_left;
         // The playerstate keeps them too (the HUD's cooking reticle reads them).
@@ -1069,7 +1138,7 @@ impl Gunner {
                         ps.spread_override,
                         w::SpreadOverrideState::from_i32(ps.spread_override_state),
                         &facts.spread_facts(),
-                        1.0,
+                        w::perk_weap_spread_multiplier(ps.perks[0]),
                     );
                     let spread = w::fire_weapon_spread_degrees(cone, facts.ads_spread, ads, ps.aim_spread_scale);
                     let reduce = self.hands[usize::from(from_left)].weapon_restrict_kick_time > 0;
@@ -1108,7 +1177,7 @@ impl Gunner {
             ps.spread_override,
             w::SpreadOverrideState::from_i32(ps.spread_override_state),
             &facts_now.spread_facts(),
-            1.0,
+            w::perk_weap_spread_multiplier(ps.perks[0]),
         );
         out.weapon = held_now;
         out.spread = w::fire_weapon_spread_degrees(cone, facts_now.ads_spread, ads, ps.aim_spread_scale);

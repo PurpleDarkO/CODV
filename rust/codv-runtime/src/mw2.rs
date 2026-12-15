@@ -122,6 +122,9 @@ pub struct CvMoveOutput {
     pub camera_pitch: f32,
     /// CODV's lean: the camera's roll, degrees (right lean positive); `eye` is already moved.
     pub roll: f32,
+    /// MW2's first-person view origin movement to add to the camera alone (GTA world metres): the bob of
+    /// every step and the dip of a landing (viewbob.rs). The eye above is where shots leave from, without it.
+    pub view_offset: [f32; 3],
 }
 
 /// The host's world, as codv-engine's `World` (IW4 units in the player's
@@ -292,6 +295,7 @@ pub fn report(st: &Mw2State, o: &codv_engine::MoveOutput, extra: u32) -> CvMoveO
         camera_heading: 0.0,
         camera_pitch: 0.0,
         roll: o.lean_roll,
+        view_offset: [0.0; 3],
     }
 }
 

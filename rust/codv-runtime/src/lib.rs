@@ -20,6 +20,7 @@ mod killstreaks;
 mod movers;
 mod mw2;
 mod mw2hud;
+mod viewbob;
 mod viewmodel;
 
 pub use movers::{CV_MOVER_OBJECT, CV_MOVER_PED, CV_MOVER_VEHICLE, CvMover};
@@ -182,6 +183,59 @@ pub const CV_OPT_MW2_ATTACH_SECONDARY_2: u32 = 52;
 /// from what the host finds (cv_mw2_supply). 0, the default: as ever, and a found-guns run started with
 /// CV_SUPPLY_SCARCE ends (the loadout the options had set is back).
 pub const CV_OPT_SCARCE: u32 = 53;
+/// MW2's perks the player picks, one option per tier (codv_engine::perks): tier 1 (0 none, 1 Marathon, 2 Sleight
+/// of Hand, 3 Scavenger), tier 2 (0 none, 1 Lightweight, 2 Stopping Power, 3 Hardline, 4 Danger Close), tier 3
+/// (0 none, 1 Commando, 2 Steady Aim, 3 Last Stand); each with its Pro. Scavenger, Stopping Power, Hardline,
+/// Danger Close and Last Stand act on GTA's side (the host's); the runtime gives Scavenger's Pro (Bandolier:
+/// max ammo at spawn) and Last Stand's crawl (CV_OPT_LAST_STAND).
+pub const CV_OPT_PERK1: u32 = 54;
+pub const CV_OPT_PERK2: u32 = 55;
+pub const CV_OPT_PERK3: u32 = 56;
+/// MW2's Last Stand (the host's, perk 3): 1 down, 0 up. Down, MW2's movement crawls (pm_type PM_LASTSTAND) and
+/// the sidearm carried comes out with its max ammo; no weapon switch until it is over (the equipment stays:
+/// Last Stand's Pro). 2: Final Stand's (the deathstreak): the crawl without a weapon (nothing fires, aims,
+/// throws or reloads).
+pub const CV_OPT_LAST_STAND: u32 = 57;
+/// The primary's camouflage (ABI 10 addition): 0 none, 1 woodland, 2 desert, 3 arctic, 4 digital, 5 urban,
+/// 6 red tiger, 7 blue tiger, 8 fall (mp/camoTable.csv's indices); on its first-person and world models.
+pub const CV_OPT_CAMO: u32 = 58;
+/// CODV's key 3 and key 5 guns (ABI 10 addition): a menu gun index, as CV_OPT_MW2_PRIMARY (the sniper rifle, the
+/// launcher).
+pub const CV_OPT_MW2_SNIPER: u32 = 59;
+pub const CV_OPT_MW2_LAUNCHER: u32 = 70;
+/// Key 3's sniper rifle's attachments (as CV_OPT_MW2_ATTACH_*) and camouflage (as CV_OPT_CAMO); ABI 10 additions.
+pub const CV_OPT_MW2_ATTACH_SNIPER_1: u32 = 71;
+pub const CV_OPT_MW2_ATTACH_SNIPER_2: u32 = 72;
+pub const CV_OPT_CAMO_SNIPER: u32 = 73;
+/// MW2's soldier's faction (codv_mw2data::skins::FACTIONS): his body by it and the class's guns.
+pub const CV_OPT_SOLDIER_FACTION: u32 = 74;
+/// The player was hurt (the value ignored): MW2's soldier flinches (his animation script's PAIN event).
+pub const CV_OPT_PLAYER_HURT: u32 = 75;
+/// Weapon sets: which of a key's guns the class menu's picks go to: slot * SET_SIZE + place (slot 0 primary,
+/// 1 secondary, 2 key 3, 3 key 5; place 0 the key's first, the class's own). ABI 10 addition.
+pub const CV_OPT_SET_EDIT: u32 = 76;
+/// The class menu's apply-now: the gun it edits for slot `value` (0 primary, 1 secondary, 2 key 3, 3 key 5)
+/// raised at once. ABI 10 addition.
+pub const CV_OPT_APPLY_NOW: u32 = 77;
+// The killstreak kill counts take CV_OPT_KS_KILLS_FIRST .. + 10: no other option may fall in there (it would
+// be read as a kill count and never reach its own handler).
+const _: () = {
+    let ids = [
+        CV_OPT_MW2_LAUNCHER,
+        CV_OPT_MW2_ATTACH_SNIPER_1,
+        CV_OPT_MW2_ATTACH_SNIPER_2,
+        CV_OPT_CAMO_SNIPER,
+        CV_OPT_SOLDIER_FACTION,
+        CV_OPT_PLAYER_HURT,
+        CV_OPT_SET_EDIT,
+        CV_OPT_APPLY_NOW,
+    ];
+    let mut i = 0;
+    while i < ids.len() {
+        assert!(ids[i] < CV_OPT_KS_KILLS_FIRST || ids[i] >= CV_OPT_KS_KILLS_FIRST + 10);
+        i += 1;
+    }
+};
 /// cv_mw2_supply kinds. PACK: a pack found (a magazine more for every carried gun and, when one is carried, a
 /// frag: MW2's Scavenger pickup with its icon). SCARCE: the start of a found-guns run (one random handgun
 /// with its magazine and one spare, no grenades; the loadout options wait until CV_OPT_SCARCE goes off).
@@ -389,6 +443,25 @@ struct Inner {
     slide: bool,
     /// Sprint speed scale (CV_OPT_SPRINT_SPEED).
     sprint_speed: f32,
+    /// MW2's perks the player picked (CV_OPT_PERK1..3).
+    perks: codv_engine::perks::Perks,
+    /// MW2's Last Stand (CV_OPT_LAST_STAND): on the ground with the sidearm.
+    last_stand: bool,
+    /// MW2's Final Stand (the deathstreak): the crawl without a weapon, to get back up.
+    final_stand: bool,
+    /// MW2's soldier drawn in the player's place in third person (cv_mw2_world_soldier).
+    world_soldier: bool,
+    /// MW2's first-person view bob and landing dip (viewbob.rs).
+    view_bob: viewbob::ViewBob,
+    /// MW2's soldier's faction (CV_OPT_SOLDIER_FACTION) and the class's primary and secondary as the options
+    /// last set them (base names, `m4`): his body (codv_mw2data::skins).
+    faction: u8,
+    class_guns: [String; 2],
+    /// The last gun MW2's soldier held in third person (kept through an offhand throw).
+    world_gun: String,
+    /// Debug: how long the player has pushed without moving, and when that was last logged.
+    blocked_ms: i32,
+    blocked_at: Option<Instant>,
     /// MW2's jump slowdown (CV_OPT_JUMP_SLOWDOWN).
     jump_slowdown: bool,
     /// CODV's reload while sprinting (CV_OPT_RELOAD_SPRINT).
@@ -609,6 +682,16 @@ pub unsafe extern "C" fn cv_create(info: *const CvCreateInfo) -> *mut c_void {
                 fall_heights: Some(LIGHT_FALL_HEIGHTS),
                 slide: true,
                 sprint_speed: SPRINT_SPEED,
+                perks: codv_engine::perks::Perks::default(),
+                last_stand: false,
+                final_stand: false,
+                world_soldier: false,
+                view_bob: viewbob::ViewBob::default(),
+                faction: 0,
+                class_guns: Default::default(),
+                world_gun: String::new(),
+                blocked_ms: 0,
+                blocked_at: None,
                 jump_slowdown: false,
                 reload_sprint: true,
                 auto_vault: true,
@@ -896,6 +979,22 @@ pub unsafe extern "C" fn cv_set_option(rt: *mut c_void, id: u32, value: f32) -> 
                     prewarm(&inner, &rt.audio);
                 }
             }
+            CV_OPT_LAST_STAND => {
+                let down = value != 0.0;
+                let final_stand = value == 2.0;
+                if down && !inner.last_stand && final_stand {
+                    (rt.log)("mw2: final stand: crawling, no weapon");
+                } else if down && !inner.last_stand {
+                    let sidearm = inner.arms.as_mut().is_some_and(|a| a.last_stand_sidearm());
+                    (rt.log)(if sidearm {
+                        "mw2: last stand: the sidearm"
+                    } else {
+                        "mw2: last stand: no sidearm carried"
+                    });
+                }
+                inner.last_stand = down;
+                inner.final_stand = down && final_stand;
+            }
             CV_OPT_KS_KEEP_ON_DEATH => inner.ks_keep_on_death = value != 0.0,
             CV_OPT_KS_ALL => {
                 let all = value != 0.0;
@@ -981,6 +1080,21 @@ pub unsafe extern "C" fn cv_set_option(rt: *mut c_void, id: u32, value: f32) -> 
                 }
                 inner.mantle_speed = value;
             }
+            CV_OPT_PERK1 | CV_OPT_PERK2 | CV_OPT_PERK3 => {
+                if !value.is_finite() || !(0.0..=255.0).contains(&value) {
+                    return 0;
+                }
+                if !inner.perks.set((id - CV_OPT_PERK1) as usize, value as u8) {
+                    return 0;
+                }
+                // Hardline: the rewards one kill sooner. Scavenger's Pro, Bandolier: the guns spawn with their max
+                // ammo.
+                inner.streaks.hardline = inner.perks.hardline();
+                let bandolier = inner.perks.scavenger();
+                if let Some(a) = inner.arms.as_mut() {
+                    a.set_bandolier(bandolier);
+                }
+            }
             CV_OPT_SPRINT_SPEED => {
                 if !value.is_finite() || !(1.0..=2.5).contains(&value) {
                     return 0;
@@ -1062,8 +1176,8 @@ pub unsafe extern "C" fn cv_set_option(rt: *mut c_void, id: u32, value: f32) -> 
                 }
                 inner.jump_height = value;
             }
-            CV_OPT_AMMO_SCALE | CV_OPT_FRAGS | CV_OPT_MW2_PRIMARY | CV_OPT_MW2_SECONDARY | CV_OPT_MW2_RANDOMIZE
-            | CV_OPT_WEAPON_SETS => {
+            CV_OPT_AMMO_SCALE | CV_OPT_FRAGS | CV_OPT_MW2_PRIMARY | CV_OPT_MW2_SECONDARY | CV_OPT_MW2_SNIPER
+            | CV_OPT_MW2_LAUNCHER | CV_OPT_MW2_RANDOMIZE | CV_OPT_WEAPON_SETS => {
                 let Some(arms) = inner.arms.as_mut() else { return 0 };
                 match id {
                     CV_OPT_WEAPON_SETS => {
@@ -1090,8 +1204,19 @@ pub unsafe extern "C" fn cv_set_option(rt: *mut c_void, id: u32, value: f32) -> 
                     CV_OPT_AMMO_SCALE => arms.set_supplies(Some(value), None),
                     CV_OPT_FRAGS => arms.set_supplies(None, Some(value as i32)),
                     _ => {
-                        if value < 0.0 || !arms.set_slot(usize::from(id == CV_OPT_MW2_SECONDARY), value as usize) {
+                        let slot = match id {
+                            CV_OPT_MW2_SECONDARY => 1,
+                            CV_OPT_MW2_SNIPER => 2,
+                            CV_OPT_MW2_LAUNCHER => 3,
+                            _ => 0,
+                        };
+                        if value < 0.0 || !arms.set_slot(slot, value as usize) {
                             return 0;
+                        }
+                        // The soldier dresses by the class's own guns (a key's first), not a weapon set's others.
+                        let own = inner.arms.as_ref().is_none_or(|a| !a.sets || a.edit_pos[slot] == 0);
+                        if slot < 2 && own {
+                            inner.class_guns[slot] = class_gun(inner.arms.as_ref(), value as i32);
                         }
                         if let Some(vm) = inner.vm.as_mut() {
                             vm.reset();
@@ -1100,17 +1225,68 @@ pub unsafe extern "C" fn cv_set_option(rt: *mut c_void, id: u32, value: f32) -> 
                     }
                 }
             }
+            CV_OPT_SET_EDIT => {
+                if !value.is_finite() || !(0.0..(4 * arms::SET_SIZE) as f32).contains(&value) {
+                    return 0;
+                }
+                let Some(arms) = inner.arms.as_mut() else { return 0 };
+                let v = value as usize;
+                arms.edit_pos[v / arms::SET_SIZE] = v % arms::SET_SIZE;
+            }
+            CV_OPT_APPLY_NOW => {
+                if !value.is_finite() || !(0.0..4.0).contains(&value) {
+                    return 0;
+                }
+                let Some(arms) = inner.arms.as_mut() else { return 0 };
+                let raised = arms.raise_slot(value as usize);
+                (rt.log)(&format!("mw2: apply now: {}", raised.as_deref().unwrap_or("nothing to raise")));
+            }
+            // A hit plays nothing on the soldier: MW2's script has its pain only as whole-body clutches
+            // (pb_crouch_pain_holdStomach by default, prone ones lying down), which the multiplayer game never
+            // plays on a player: on the run they crouched him and slid him over the ground. The option is
+            // still accepted (the host sends it on every hit).
+            CV_OPT_PLAYER_HURT => {}
+            CV_OPT_SOLDIER_FACTION => {
+                if !value.is_finite() || !(0.0..codv_mw2data::skins::FACTIONS.len() as f32).contains(&value) {
+                    return 0;
+                }
+                if inner.faction != value as u8 {
+                    inner.faction = value as u8;
+                    let name = codv_mw2data::skins::FACTIONS[inner.faction as usize].0;
+                    (rt.log)(&format!("mw2: soldier faction: {name}"));
+                }
+            }
+            CV_OPT_CAMO | CV_OPT_CAMO_SNIPER => {
+                if !value.is_finite() || !(0.0..=8.0).contains(&value) {
+                    return 0;
+                }
+                let Some(arms) = inner.arms.as_mut() else { return 0 };
+                let camo = value as usize;
+                let (field, which) =
+                    if id == CV_OPT_CAMO { (&mut arms.camo, "primary") } else { (&mut arms.sniper_camo, "sniper") };
+                if *field != camo {
+                    *field = camo;
+                    let name = codv_mw2data::viewmodels::CAMOS.get(camo.wrapping_sub(1)).copied().unwrap_or("none");
+                    (rt.log)(&format!("mw2: {which} camouflage: {name}"));
+                }
+            }
             CV_OPT_MW2_ATTACH_PRIMARY_1
             | CV_OPT_MW2_ATTACH_PRIMARY_2
             | CV_OPT_MW2_ATTACH_SECONDARY_1
-            | CV_OPT_MW2_ATTACH_SECONDARY_2 => {
+            | CV_OPT_MW2_ATTACH_SECONDARY_2
+            | CV_OPT_MW2_ATTACH_SNIPER_1
+            | CV_OPT_MW2_ATTACH_SNIPER_2 => {
                 if !value.is_finite() || value < 0.0 {
                     return 0;
                 }
                 let Some(arms) = inner.arms.as_mut() else { return 0 };
-                let k = (id - CV_OPT_MW2_ATTACH_PRIMARY_1) as usize;
+                let k = if id >= CV_OPT_MW2_ATTACH_SNIPER_1 {
+                    4 + (id - CV_OPT_MW2_ATTACH_SNIPER_1) as usize
+                } else {
+                    (id - CV_OPT_MW2_ATTACH_PRIMARY_1) as usize
+                };
                 let Some(name) = arms.set_attachment(k / 2, k % 2, value as usize) else { return 0 };
-                (rt.log)(&format!("mw2: {} attachments: {name}", if k < 2 { "primary" } else { "secondary" }));
+                (rt.log)(&format!("mw2: {} attachments: {name}", ["primary", "secondary", "sniper"][k / 2]));
                 if let Some(vm) = inner.vm.as_mut() {
                     vm.reset();
                 }
@@ -1273,21 +1449,35 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
         }
         // MW2's weapon: its ADS and movement facts into pmove, then one tick
         // after pmove with the same buttons (iw4L's sim order).
+        // MW2's Last Stand: the crawl (iw4L's pmove and weapon read PM_LASTSTAND) and no weapon switch.
+        if inner.last_stand {
+            st.player.ps.pm_type = playerstate_iw4::PM_TYPE_LAST_STAND;
+        } else if st.player.ps.pm_type == playerstate_iw4::PM_TYPE_LAST_STAND {
+            st.player.ps.pm_type = 0;
+        }
+        let request = if inner.last_stand { 0 } else { input.weapon_request };
         if let Some(arms) = inner.arms.as_mut() {
-            if input.weapon_request != 0 && arms.gunner.as_ref().is_some_and(|g| g.reloading()) {
+            if request != 0 && arms.gunner.as_ref().is_some_and(|g| g.reloading()) {
                 (rt.log)("weapon switch asked mid-reload: the reload is cancelled");
             }
             arms.reload_sprint = inner.reload_sprint;
-            arms.before_step(&mut st.player, input.weapon_request);
-            if input.weapon_request == CV_WEAPON_REQUEST_ALTERNATE {
+            arms.before_step(&mut st.player, request);
+            if let Some(note) = arms.raise_note.take() {
+                (rt.log)(&note);
+            }
+            if request == CV_WEAPON_REQUEST_ALTERNATE {
                 (rt.log)(&arms.alternate_note());
             }
         }
         // The knife or the frag on the trigger (number keys): pmove and the weapon see MW2's buttons.
-        let mapped = CvMoveInput {
-            buttons: inner.arms.as_ref().map_or(input.buttons, |a| a.map_buttons(input.buttons)),
-            ..*input
+        // Final Stand: on the ground without a weapon (nothing fires, aims, throws or reloads).
+        use codv_engine::player::button as b;
+        let held = if inner.final_stand {
+            input.buttons & !(b::ATTACK | b::ADS | b::FRAG | b::THROW | b::RELOAD | b::MELEE_CHARGE)
+        } else {
+            input.buttons
         };
+        let mapped = CvMoveInput { buttons: inner.arms.as_ref().map_or(held, |a| a.map_buttons(held)), ..*input };
         let input = &mapped;
         let worlds = mw2::Many(worlds);
         st.player.jump_height = inner.jump_height;
@@ -1296,6 +1486,9 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
         st.player.fall_heights = inner.fall_heights;
         st.player.slide_enabled = inner.slide;
         st.player.sprint_speed_scale = inner.sprint_speed;
+        // MW2's perks: their bits for MW2's code, and Lightweight's move speed.
+        inner.perks.apply(&mut st.player.ps.perks);
+        st.player.ps.move_speed_scale_multiplier = inner.perks.move_speed();
         st.player.jump_slowdown = inner.jump_slowdown;
         st.player.auto_vault = inner.auto_vault;
         st.player.mantle_momentum = inner.auto_vault;
@@ -1354,6 +1547,36 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
             inner.freed_why = format!("inside {}", why.join("; "));
             (rt.log)(&format!("freed at {:.2} {:.2} {:.2}: {}", at[0], at[1], at[2], inner.freed_why));
         }
+        // Debug: held against something while trying to move (on the ground, barely moving for 300 ms): name
+        // what the hull touches a little ahead, once a second at most, so what stops the player is in the log.
+        {
+            let now = st.player.peek().origin;
+            let moved = ((now[0] - before[0]).powi(2) + (now[1] - before[1]).powi(2)).sqrt();
+            let wants = input.forward != 0 || input.right != 0;
+            let on_ground = out.flags & mw2::CV_MOVE_ON_GROUND != 0;
+            let slow = moved * 1000.0 < 40.0 * input.msec.max(1) as f32; // under 40 units/s
+            inner.blocked_ms = if wants && on_ground && slow { inner.blocked_ms + input.msec as i32 } else { 0 };
+            if inner.verbose
+                && inner.blocked_ms >= 300
+                && inner.blocked_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+                && let Some(a) = &area
+            {
+                inner.blocked_at = Some(Instant::now());
+                use codv_engine::player::{PLAYER_MINS, PLAYER_TRACE_MASK};
+                let pad = 4.0;
+                let mins = [PLAYER_MINS[0] - pad, PLAYER_MINS[1] - pad, PLAYER_MINS[2]];
+                let maxs = [hull[0] + pad, hull[1] + pad, hull[2]];
+                let why = collision::AreaView::new(a, frame_before).overlaps(now, mins, maxs, PLAYER_TRACE_MASK);
+                let m = METRES_PER_UNIT as f64;
+                let at = [frame_before[0] + now[0] as f64 * m, frame_before[1] + now[1] as f64 * m, now[2] as f64 * m];
+                let why = if why.is_empty() {
+                    "nothing of the world (a mover, or the step up)".to_owned()
+                } else {
+                    why.join("; ")
+                };
+                (rt.log)(&format!("blocked at {:.2} {:.2} {:.2}: {}", at[0], at[1], at[2], why));
+            }
+        }
         let shift = collision::offset(frame_before, st.frame);
         if shift != [0.0; 3] {
             for g in &mut inner.grenades {
@@ -1387,6 +1610,10 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
                 input.buttons
             };
             out.kick = arms.after_step(&mut st.player, input.msec, buttons, (input.forward, input.right));
+            // MW2's view bob and landing dip, for the first-person camera.
+            let on_ground = out.flags & mw2::CV_MOVE_ON_GROUND != 0;
+            let bob = inner.view_bob.step(&st.player.ps, on_ground, input.msec, inner.scoped);
+            out.view_offset = bob.map(|u| u * codv_engine::units::METRES_PER_UNIT);
             out.flags |= arms.shield_flags();
             let mut notes = Vec::new();
             if let (Some(vm), Some(frame)) = (inner.vm.as_mut(), arms.last.as_ref()) {
@@ -1401,7 +1628,8 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
                     Some(p) => (VM_UNDERBARREL_KEY | p, arms.arsenal.gun(p).map_or("", |g| g.name.as_str())),
                     None => (shown, ""),
                 };
-                vm.tick(key, name, dressed, &st.player, frame, input.msec as f32 / 1000.0, &**rt.log);
+                let camo = if frame.offhand_view.is_none() { arms.camo_for(shown) } else { 0 };
+                vm.tick(key, name, dressed, camo, &st.player, frame, input.msec as f32 / 1000.0, &**rt.log);
                 notes = vm.take_notes();
             }
             if let Some(h) = inner.mw2hud.as_mut() {
@@ -1410,6 +1638,11 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
             // The scope overlay hides the view model (iw4L viewweapon_drawgun).
             let row = arms.row(arms.shown);
             inner.scoped = inner.hud.frame(&st.player, row, 65.0, false).scoped;
+            // MW2's third person looks through a scope from the eye: with a sniper's or a thermal's overlay up,
+            // the camera is the first-person one (the soldier out of the way) until the scope comes down.
+            if inner.scoped {
+                out.flags &= !mw2::CV_MOVE_THIRD_PERSON;
+            }
             // The Javelin's CLU (overlayInterface 1) at full ADS hides it too (hud `ads_javelin`).
             inner.javelin_ads = row.is_some_and(|r| r.f("overlay_interface") == 1.0)
                 && arms.latest.ads >= 0.999
@@ -1507,9 +1740,94 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
                     player_anim_type: g.facts.player_anim_type,
                     weap_class: g.facts.weap_class,
                 });
+            character.verbose = inner.verbose;
             character.tick(&mut st.player, gun, frame, input.msec as f32 / 1000.0, &**rt.log);
         }
+        // MW2's soldier in the player's place (third person): the gun in hand as the class dresses it, posed
+        // by this step's character animation.
+        if inner.world_soldier
+            && let (Some(vm), Some(arms)) = (inner.vm.as_mut(), inner.arms.as_ref())
+        {
+            let gun = arms.last.as_ref().filter(|f| f.offhand_view.is_none()).and_then(|f| {
+                let camo = arms.camo_for(f.weapon);
+                arms.arsenal
+                    .any(f.weapon)
+                    .map(|g| if camo == 0 { g.name.clone() } else { format!("{}#{camo}", g.name) })
+            });
+            let skin = vm.soldier_skin(inner.faction, &inner.class_guns[0], &inner.class_guns[1]);
+            // A grenade or a knife thrown (the offhand's view) or no gun this step: he keeps the gun he held,
+            // so he never blinks out between the throw's frames.
+            let gun = match gun {
+                Some(g) => {
+                    inner.world_gun = g.clone();
+                    Some(g)
+                }
+                None if !inner.world_gun.is_empty() => Some(inner.world_gun.clone()),
+                None => None,
+            };
+            // The class's Riot Shield on his back while another gun is out (as MW2 shows it).
+            let back = inner.class_guns.iter().any(|g| g == "riotshield");
+            let gun = gun.map(|g| {
+                let shield_out = arms::base_name(&g) == "riotshield";
+                let tag = if back && !shield_out { "+back" } else { "" };
+                g + tag + &skin
+            });
+            let character = inner.body.as_ref();
+            let player = &st.player;
+            vm.pose_world(gun.as_deref(), &|d| character.and_then(|c| c.pose_on(player, d)), &**rt.log);
+        }
         1
+    })
+}
+
+/// MW2's soldier in the world (ABI 10 addition): in third person the host hides GTA's ped and draws him in its
+/// place, posed by MW2's third-person animation (the character `cv_body_pose` puts on the ped) and holding the
+/// gun in hand as the class dresses it. `model_to_view`: his model space (MW2's axes and units, his feet at the
+/// origin, facing +X) to the camera's D3D view space (inches), 3x4 row-major; `fov_y`: the camera's vertical
+/// field of view. `cv_vm_frame` then gives him (CV_VM_SOLDIER | CV_VM_WORLD).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CvWorldSoldier {
+    pub size: u32,
+    pub on: u32,
+    pub model_to_view: [f32; 12],
+    pub fov_y: f32,
+    pub reserved: [u32; 2],
+}
+const _: () = assert!(size_of::<CvWorldSoldier>() == 68);
+
+/// The frame is MW2's soldier in the world (cv_mw2_world_soldier): drawn at `ads_zoom_fov`, hidden where GTA's
+/// scene is nearer. ABI 10 addition.
+pub const CV_VM_WORLD: u32 = 8;
+
+/// Sets MW2's soldier in the world for this frame (`on` 0: none). Returns 1 when he is shown (built and posed),
+/// 0 otherwise. Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_world_soldier(rt: *const c_void, s: *const CvWorldSoldier) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        let Some(s) = (unsafe { s.as_ref() }) else { return 0 };
+        if (s.size as usize) < size_of::<CvWorldSoldier>() {
+            return 0;
+        }
+        let Ok(mut inner) = rt.inner.lock() else { return 0 };
+        let on = s.on != 0
+            && s.model_to_view.iter().all(|x| x.is_finite())
+            && s.fov_y.is_finite()
+            && (1.0..170.0).contains(&s.fov_y);
+        inner.world_soldier = on;
+        let Some(vm) = inner.vm.as_mut() else { return 0 };
+        if !on {
+            vm.place_world(None);
+            vm.pose_world(None, &|_| None, &|_| {});
+            return 0;
+        }
+        let r = &s.model_to_view;
+        let m = glam::Mat4::from_cols_array(&[
+            r[0], r[4], r[8], 0.0, r[1], r[5], r[9], 0.0, r[2], r[6], r[10], 0.0, r[3], r[7], r[11], 1.0,
+        ]);
+        vm.place_world(Some((m, s.fov_y)));
+        u32::from(vm.world_frame().is_some())
     })
 }
 
@@ -1518,6 +1836,11 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
 pub const CV_VM_VISIBLE: u32 = 1;
 /// The scope overlay covers the view: keep the lens (ads, zoom), draw no view model.
 pub const CV_VM_SCOPED: u32 = 2;
+/// The frame is the Create-a-Class soldier (CV_CLASS_POSE_SOLDIER), framed for the vertical field of view in
+/// `ads_zoom_fov` (CV_VM_SOLDIER_FOV_Y in front of MW2's backdrop, the host's own in the world): draw it at that
+/// field of view, as it is (no gun offsets, no muzzle flash). ABI 10 addition.
+pub const CV_VM_SOLDIER: u32 = 4;
+pub const CV_VM_SOLDIER_FOV_Y: f32 = codv_engine::soldier::FOV_Y;
 
 /// This frame's view model: which mesh, and `bone_count` bone matrices
 /// written to the caller's buffer.
@@ -1630,8 +1953,19 @@ pub unsafe extern "C" fn cv_vm_frame(rt: *const c_void, out: *mut CvVmFrame, bon
         if inner.mw2.is_none() {
             return 0;
         }
-        let Some((mesh_id, list, ads, fov)) = inner.vm.as_ref().and_then(|v| v.frame()) else { return 0 };
-        let brass_bone = inner.vm.as_ref().map_or(0, |v| v.brass_bone());
+        // The Create-a-Class soldier, while the screen shows him.
+        // MW2's soldier: the class screen's, else the world's (third person).
+        let class_soldier = inner.vm.as_ref().and_then(|v| v.soldier_frame());
+        let world = class_soldier.is_none().then(|| inner.vm.as_ref().and_then(|v| v.world_frame())).flatten();
+        let soldier = class_soldier.or(world);
+        let frame = match soldier {
+            Some((id, list, fov)) => Some((id, list, 0.0, fov)),
+            // Final Stand: down with no gun in hand.
+            None if inner.final_stand => None,
+            None => inner.vm.as_ref().and_then(|v| v.frame()),
+        };
+        let Some((mesh_id, list, ads, fov)) = frame else { return 0 };
+        let brass_bone = if soldier.is_some() { 0 } else { inner.vm.as_ref().map_or(0, |v| v.brass_bone()) };
         if bones.is_null() || (capacity as usize) < list.len() {
             return 0;
         }
@@ -1641,7 +1975,16 @@ pub unsafe extern "C" fn cv_vm_frame(rt: *const c_void, out: *mut CvVmFrame, bon
         }
         *out = CvVmFrame {
             size,
-            flags: CV_VM_VISIBLE | if inner.scoped { CV_VM_SCOPED } else { 0 },
+            flags: CV_VM_VISIBLE
+                | if world.is_some() {
+                    CV_VM_SOLDIER | CV_VM_WORLD
+                } else if soldier.is_some() {
+                    CV_VM_SOLDIER
+                } else if inner.scoped {
+                    CV_VM_SCOPED
+                } else {
+                    0
+                },
             mesh_id,
             bone_count: list.len() as u32,
             ads,
@@ -1879,6 +2222,44 @@ pub unsafe extern "C" fn cv_vm_mesh_data(
             }
         }
         1
+    })
+}
+
+/// A view model draw's detail map (MW2's camouflage pattern, or a paint grain): its image stem under
+/// `viewmodels/images` (empty: none) and its tiling over the draw's texture coordinates. ABI 10 addition.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CvVmDetail {
+    pub detail_map: [u8; 64],
+    pub scale: [f32; 2],
+    pub reserved: [u32; 2],
+}
+
+/// The detail maps of mesh `mesh_id`'s draws, in `cv_vm_mesh_data`'s order. Returns the draw count, or 0 when
+/// the id is unknown or `capacity` too small. Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_vm_mesh_details(
+    rt: *const c_void,
+    mesh_id: u32,
+    out: *mut CvVmDetail,
+    capacity: u32,
+) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        let Ok(inner) = rt.inner.lock() else { return 0 };
+        let Some(mesh) = inner.vm.as_ref().and_then(|v| v.mesh(mesh_id)) else { return 0 };
+        if out.is_null() || (capacity as usize) < mesh.draws.len() {
+            return 0;
+        }
+        let ds = unsafe { std::slice::from_raw_parts_mut(out, mesh.draws.len()) };
+        for (d, s) in ds.iter_mut().zip(&mesh.draws) {
+            let m = &s.material;
+            *d = CvVmDetail { detail_map: [0; 64], scale: m.detail_scale, reserved: [0; 2] };
+            if !m.detail_map.starts_with('$') && m.detail_scale.iter().all(|x| x.is_finite() && *x > 0.0) {
+                copy_str(&mut d.detail_map, &codv_mw2data::vm::file_stem(&m.detail_map.to_ascii_lowercase()));
+            }
+        }
+        mesh.draws.len() as u32
     })
 }
 
@@ -2303,12 +2684,15 @@ pub unsafe extern "C" fn cv_mw2_gun_info(rt: *const c_void, index: u32, out: *mu
 
 /// The attachments menu gun `index` takes in the player's MW2, as the menu's attachment values: bit `k` for
 /// value `k` (1.. CV_OPT_MW2_ATTACH_*'s order); 0 for no such gun. Optional export (ABI 10 addition).
+/// `index`'s bits 16.. may name an attachment already on the gun (its value): then only the attachments
+/// MW2 pairs with it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cv_mw2_gun_attachments(rt: *const c_void, index: u32) -> u32 {
     guard(0, || {
         let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
         let Ok(inner) = rt.inner.lock() else { return 0 };
-        inner.arms.as_ref().map_or(0, |a| a.menu_attachments(index as usize))
+        let (gun, with) = ((index & 0xffff) as usize, (index >> 16) as usize);
+        inner.arms.as_ref().map_or(0, |a| a.menu_attachments(gun, with))
     })
 }
 
@@ -3272,6 +3656,376 @@ pub unsafe extern "C" fn cv_mw2_text(rt: *mut c_void, lines: *const CvHudText, c
     })
 }
 
+/// The Create-a-Class screen's popups (CvClassScreen::popup).
+pub const CV_CLASS_POPUP_NONE: u32 = 0;
+pub const CV_CLASS_POPUP_GROUPS: u32 = 1;
+pub const CV_CLASS_POPUP_WEAPONS: u32 = 2;
+pub const CV_CLASS_POPUP_ATTACHMENTS: u32 = 3;
+pub const CV_CLASS_POPUP_EQUIPMENT: u32 = 4;
+pub const CV_CLASS_POPUP_SPECIAL: u32 = 5;
+pub const CV_CLASS_POPUP_PERKS: u32 = 6;
+/// The primary's camouflage (ABI 10 addition): items CV_OPT_CAMO's values.
+pub const CV_CLASS_POPUP_CAMO: u32 = 7;
+/// The deathstreak (ABI 10 addition): items 0 none, 1 Copycat, 2 Painkiller, 3 Martyrdom, 4 Final Stand.
+pub const CV_CLASS_POPUP_DEATHSTREAK: u32 = 8;
+pub const CV_CLASS_POPUP_FACTION: u32 = 9;
+/// The most choices a popup holds.
+pub const CV_CLASS_POPUP_MAX: usize = 32;
+
+/// CvClassScreen::pose: who poses on the screen. The GTA character (the host's camera on the player: the world,
+/// dimmed, behind the menu) or MW2's soldier (cv_vm_frame gives him, with CV_VM_SOLDIER, while the screen is
+/// sent; the HUD's backdrop quads carry CV_HUD_QUAD_UNDER, to draw before him). 0: nobody.
+pub const CV_CLASS_POSE_CHARACTER: u32 = 1;
+pub const CV_CLASS_POSE_SOLDIER: u32 = 2;
+
+/// The host's Create-a-Class screen, drawn in MW2's look (cv_mw2_class_screen): the class (as the options set
+/// it), the left list's cursor and the popup open on it.
+#[repr(C)]
+pub struct CvClassScreen {
+    pub size: u32,
+    /// The slot under the cursor: 0 primary, 1 secondary, 2 equipment, 3 special grenade, 4..6 perks 1..3 (on
+    /// the list: the class under it).
+    pub slot: u32,
+    /// The guns (cv_weapon_info's index; -1 none).
+    pub primary: i32,
+    pub secondary: i32,
+    /// CV_OPT_MW2_ATTACH_*'s values: primary 1, 2, secondary 1, 2.
+    pub attachments: [i32; 4],
+    /// CV_OPT_LETHAL's and CV_OPT_TACTICAL's values.
+    pub lethal: i32,
+    pub tactical: i32,
+    /// CV_OPT_PERK1..3's values.
+    pub perks: [i32; 3],
+    /// CV_CLASS_POPUP_* (NONE: the class alone).
+    pub popup: u32,
+    /// GROUPS: 0 primary, 1 secondary; WEAPONS: the CvClassGroup; ATTACHMENTS: which (0..3); PERKS: the tier.
+    pub popup_arg: u32,
+    pub popup_count: u32,
+    pub popup_cursor: u32,
+    /// The choices, as the slot's values (GROUPS: CvClassGroup; WEAPONS: gun index; the rest as above).
+    pub popup_items: [i32; CV_CLASS_POPUP_MAX],
+    /// CV_CLASS_ITEM_DIM per choice.
+    pub popup_flags: [u32; CV_CLASS_POPUP_MAX],
+    /// The custom class shown (0..4: Custom Class 1..5).
+    pub class_index: u32,
+    /// 1: MW2's list of the five classes (`slot`: the one under the cursor, the class fields its).
+    pub list: u32,
+    /// Who poses (CV_CLASS_POSE_*): 1 the player behind the screen (the host's camera: the world dimmed), 2 MW2's soldier.
+    pub pose: u32,
+    /// With CV_CLASS_POSE_SOLDIER: where MW2's soldier stands in the host's view (his feet: D3D view axes x right,
+    /// y up, z forward, inches) and that view's vertical field of view (degrees): in the world, in place of the
+    /// player (the world dimmed behind the menu). Field of view 0: in front of MW2's backdrop.
+    pub soldier_place: [f32; 3],
+    pub soldier_fov_y: f32,
+    /// The primary's camouflage (CV_OPT_CAMO's value) in bits 0..7, the deathstreak (CV_CLASS_POPUP_DEATHSTREAK's
+    /// values) in bits 8..15, keys 3 and 5's guns (menu gun + 1; 0 the runtime's own) in bits 16..23 and 24..31.
+    pub camo: u32,
+    /// Key 3's sniper rifle's attachments (as `attachments`) and camouflage (as CV_OPT_CAMO).
+    pub sniper_attachments: [i32; 2],
+    pub sniper_camo: u32,
+    /// The soldier's faction (CV_OPT_SOLDIER_FACTION).
+    pub faction: u32,
+    /// Weapon sets: nonzero when `set_line` shows.
+    pub set_edit: u32,
+    /// The class's own primary and secondary (menu gun index + 1 in bits 0..15 and 16..31; 0: the shown ones):
+    /// the soldier's body goes by them, whichever of a key's guns is edited.
+    pub skin_guns: u32,
+    /// Weapon sets: the row's key's three guns, the one edited marked (UTF-8, NUL-terminated).
+    pub set_line: [u8; 96],
+}
+
+const _: () = assert!(size_of::<CvClassScreen>() == 476);
+
+/// MW2's reference of a lethal (CV_OPT_LETHAL's value), a special grenade (CV_OPT_TACTICAL's, 0 none) and a
+/// perk (CV_OPT_PERK1..3's, 0 none), as MW2's Create-a-Class tables name them ("" none or unknown).
+fn class_lethal(v: i32) -> String {
+    usize::try_from(v).ok().and_then(|v| arms::LETHALS.get(v)).map_or(String::new(), |s| (*s).to_owned())
+}
+fn class_special(v: i32) -> String {
+    usize::try_from(v - 1)
+        .ok()
+        .and_then(|v| arms::TACTICALS.get(v))
+        .map_or(String::new(), |s| s.trim_end_matches("_mp").to_owned())
+}
+fn class_perk(tier: usize, v: i32) -> String {
+    usize::try_from(v - 1)
+        .ok()
+        .and_then(|v| mw2hud::CLASS_PERKS.get(tier).and_then(|t| t.get(v)))
+        .map_or(String::new(), |s| (*s).to_owned())
+}
+/// A deathstreak pick (1..) as MW2's reference ("" none).
+fn class_deathstreak(v: i32) -> String {
+    usize::try_from(v - 1)
+        .ok()
+        .and_then(|i| mw2hud::CLASS_DEATHSTREAKS.get(i))
+        .map_or(String::new(), |s| (*s).to_owned())
+}
+
+/// CV_OPT_CAMO's value `v` as MW2's camouflage reference ("none" for 0).
+fn class_camo(v: i32) -> String {
+    match usize::try_from(v) {
+        Ok(0) => "none".to_owned(),
+        Ok(c) => codv_mw2data::viewmodels::CAMOS.get(c - 1).map_or(String::new(), |s| (*s).to_owned()),
+        Err(_) => String::new(),
+    }
+}
+
+fn class_attachment(v: i32) -> String {
+    usize::try_from(v - 1).ok().and_then(|v| arms::ATTACHMENTS.get(v)).map_or(String::new(), |s| (*s).to_owned())
+}
+
+/// The MW2 reference of menu gun `index` (its base name, "m4"), "" for none.
+fn class_gun(arms: Option<&arms::Arms>, index: i32) -> String {
+    let Some(arms) = arms else { return String::new() };
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| arms.menu.get(i))
+        .and_then(|&id| arms.arsenal.gun(id))
+        .map_or(String::new(), |g| arms::base_name(&g.name).to_owned())
+}
+
+/// The gun at place `pos` (0..; one gun per key: 0 only) of slot `slot`'s key, as carried (random guns too) (0 primary, 1 secondary, 2 key 3, 3 key 5):
+/// bits 0..15 its menu gun index + 1 (0: none), 16..23 and 24..31 its attachments (CV_OPT_MW2_ATTACH_*
+/// values). Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_set_gun(rt: *const c_void, slot: u32, pos: u32) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        let Ok(inner) = rt.inner.lock() else { return 0 };
+        let Some((index, [a, b])) = inner.arms.as_ref().and_then(|x| x.set_gun(slot as usize, pos as usize)) else {
+            return 0;
+        };
+        (index as u32 + 1).min(0xffff) | (a as u32 & 0xff) << 16 | (b as u32 & 0xff) << 24
+    })
+}
+
+/// The host's Create-a-Class screen for the frames to come, in MW2's look (sent every frame while it is open;
+/// not sent again for half a second, or null, it is gone). 1 when MW2's HUD takes it. Optional export (ABI 10
+/// addition).
+///
+/// # Safety
+/// `screen` is null or points at a CvClassScreen.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_class_screen(rt: *mut c_void, screen: *const CvClassScreen) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        let screen = match unsafe { screen.as_ref() } {
+            Some(s) if (s.size as usize) >= size_of::<CvClassScreen>() => Some(s),
+            Some(_) => return 0,
+            None => None,
+        };
+        let Ok(mut lock) = rt.inner.lock() else { return 0 };
+        let inner = &mut *lock;
+        let arms = inner.arms.as_ref();
+        let raw_place = screen.map(|s| (s.soldier_place, s.soldier_fov_y));
+        let skin_guns =
+            screen.map_or((-1, -1), |s| ((s.skin_guns & 0xffff) as i32 - 1, (s.skin_guns >> 16) as i32 - 1));
+        let screen = screen.map(|s| {
+            let n = (s.popup_count as usize).min(CV_CLASS_POPUP_MAX);
+            let values = &s.popup_items[..n];
+            let arg = s.popup_arg as usize;
+            let group = |v: i32| {
+                usize::try_from(v - 1).ok().and_then(|v| mw2hud::CLASS_GROUPS.get(v)).map_or("", |g| *g).to_owned()
+            };
+            let kind = match s.popup {
+                CV_CLASS_POPUP_GROUPS => Some(mw2hud::ClassPopupKind::Groups { secondary: arg == 1 }),
+                CV_CLASS_POPUP_WEAPONS => Some(mw2hud::ClassPopupKind::Weapons { group: group(arg as i32) }),
+                CV_CLASS_POPUP_ATTACHMENTS => Some(mw2hud::ClassPopupKind::Attachments { which: arg.min(3) }),
+                CV_CLASS_POPUP_EQUIPMENT => Some(mw2hud::ClassPopupKind::Equipment),
+                CV_CLASS_POPUP_SPECIAL => Some(mw2hud::ClassPopupKind::Specials),
+                CV_CLASS_POPUP_PERKS => Some(mw2hud::ClassPopupKind::Perks { tier: arg.min(2) }),
+                CV_CLASS_POPUP_CAMO => Some(mw2hud::ClassPopupKind::Camos { sniper: arg == 1 }),
+                CV_CLASS_POPUP_DEATHSTREAK => Some(mw2hud::ClassPopupKind::Deathstreaks),
+                CV_CLASS_POPUP_FACTION => Some(mw2hud::ClassPopupKind::Factions),
+                _ => None,
+            };
+            let popup = kind.map(|kind| {
+                let items = values
+                    .iter()
+                    .map(|&v| match &kind {
+                        mw2hud::ClassPopupKind::Groups { .. } => group(v),
+                        mw2hud::ClassPopupKind::Weapons { .. } => class_gun(arms, v),
+                        mw2hud::ClassPopupKind::Attachments { .. } => class_attachment(v),
+                        mw2hud::ClassPopupKind::Equipment => class_lethal(v),
+                        mw2hud::ClassPopupKind::Specials => class_special(v),
+                        mw2hud::ClassPopupKind::Perks { tier } => class_perk(*tier, v),
+                        mw2hud::ClassPopupKind::Camos { .. } => class_camo(v),
+                        mw2hud::ClassPopupKind::Deathstreaks => class_deathstreak(v),
+                        mw2hud::ClassPopupKind::Factions => v.to_string(),
+                    })
+                    .collect();
+                mw2hud::ClassPopup {
+                    kind,
+                    items,
+                    flags: s.popup_flags[..n].to_vec(),
+                    cursor: (s.popup_cursor as usize).min(n.saturating_sub(1)),
+                }
+            });
+            mw2hud::ClassScreen {
+                slot: s.slot as usize,
+                class: (s.class_index as usize).min(mw2hud::CLASS_COUNT - 1),
+                list: s.list != 0,
+                pose: s.pose == CV_CLASS_POSE_CHARACTER || (s.pose == CV_CLASS_POSE_SOLDIER && s.soldier_fov_y > 0.0),
+                soldier: s.pose == CV_CLASS_POSE_SOLDIER,
+                primary: class_gun(arms, s.primary),
+                secondary: class_gun(arms, s.secondary),
+                sniper: class_gun(arms, (s.camo >> 16 & 0xff) as i32 - 1),
+                launcher: class_gun(arms, (s.camo >> 24 & 0xff) as i32 - 1),
+                attachments: s.attachments.map(class_attachment),
+                sniper_attachments: s.sniper_attachments.map(class_attachment),
+                sniper_camo: class_camo(s.sniper_camo as i32),
+                lethal: class_lethal(s.lethal),
+                special: class_special(s.tactical),
+                perks: [class_perk(0, s.perks[0]), class_perk(1, s.perks[1]), class_perk(2, s.perks[2])],
+                camo: class_camo((s.camo & 0xff) as i32),
+                deathstreak: class_deathstreak((s.camo >> 8 & 0xff) as i32),
+                faction: s.faction as usize,
+                set_line: if s.set_edit == 0 {
+                    String::new()
+                } else {
+                    let end = s.set_line.iter().position(|&b| b == 0).unwrap_or(s.set_line.len());
+                    String::from_utf8_lossy(&s.set_line[..end]).into_owned()
+                },
+                popup,
+            }
+        });
+        // MW2's soldier holds the gun the screen is on: the one under the cursor in a weapon list, else the
+        // slot's (the secondary's on its slot, the primary's elsewhere).
+        let place = screen
+            .as_ref()
+            .filter(|s| s.soldier && s.pose)
+            .and(raw_place)
+            .filter(|(p, fov)| *fov > 0.0 && *fov < 120.0 && p.iter().all(|x| x.is_finite()));
+        // On MW2's list of classes: the primary of the class under the cursor. With its attachments (the one under
+        // the cursor in place of the one being picked); a gun under the cursor in a weapon list bare.
+        let soldier = screen.as_ref().filter(|s| s.soldier).map(|s| {
+            let popup = s.popup.as_ref();
+            if let Some(p) = popup.filter(|p| matches!(p.kind, mw2hud::ClassPopupKind::Weapons { .. })) {
+                let gun = p.items.get(p.cursor).map_or("", String::as_str);
+                return if gun.is_empty() { String::new() } else { arms::variant_name(gun, &[]) };
+            }
+            // The slot's gun (on the list, or on a row without one, the primary): its attachments and camouflage,
+            // with the one under the cursor in place of the one being picked.
+            let slot = if s.list { 0 } else { s.slot };
+            if slot == 9 {
+                return if s.launcher.is_empty() { String::new() } else { arms::variant_name(&s.launcher, &[]) };
+            }
+            let (gun, mut parts, first, mut camo, camo_arg) = match slot {
+                1 => (&s.secondary, [s.attachments[2].as_str(), s.attachments[3].as_str()], 2, String::new(), None),
+                8 => (
+                    &s.sniper,
+                    [s.sniper_attachments[0].as_str(), s.sniper_attachments[1].as_str()],
+                    4,
+                    s.sniper_camo.clone(),
+                    Some(true),
+                ),
+                _ => {
+                    (&s.primary, [s.attachments[0].as_str(), s.attachments[1].as_str()], 0, s.camo.clone(), Some(false))
+                }
+            };
+            if gun.is_empty() {
+                return String::new();
+            }
+            if let Some(p) = popup {
+                match p.kind {
+                    mw2hud::ClassPopupKind::Attachments { which } if which / 2 == first / 2 => {
+                        parts[which % 2] = p.items.get(p.cursor).map_or("", String::as_str);
+                    }
+                    mw2hud::ClassPopupKind::Camos { sniper } if Some(sniper) == camo_arg => {
+                        camo = p.items.get(p.cursor).cloned().unwrap_or_default();
+                    }
+                    _ => {}
+                }
+            }
+            let parts: Vec<&str> = parts.into_iter().filter(|a| *a != "none" && !a.is_empty()).collect();
+            let n = codv_mw2data::viewmodels::CAMOS.iter().position(|c| *c == camo).map_or(0, |i| i + 1);
+            let name = arms::variant_name(gun, &parts);
+            if n == 0 { name } else { format!("{name}#{n}") }
+        });
+        if let Some(vm) = inner.vm.as_mut() {
+            // In the class's faction's body for its guns (the screen's class, not the one equipped).
+            let soldier = soldier.filter(|g| !g.is_empty()).map(|g| match screen.as_ref() {
+                Some(s) => {
+                    // The faction under the cursor while its list is open (shown as it is browsed).
+                    let faction = s
+                        .popup
+                        .as_ref()
+                        .filter(|p| matches!(p.kind, mw2hud::ClassPopupKind::Factions))
+                        .and_then(|p| p.items.get(p.cursor)?.parse().ok())
+                        .unwrap_or(s.faction);
+                    let (primary, secondary) =
+                        (class_gun(inner.arms.as_ref(), skin_guns.0), class_gun(inner.arms.as_ref(), skin_guns.1));
+                    let (primary, secondary) = if skin_guns.0 >= 0 || skin_guns.1 >= 0 {
+                        (primary, secondary)
+                    } else {
+                        (arms::base_name(&s.primary).to_owned(), arms::base_name(&s.secondary).to_owned())
+                    };
+                    g + &vm.soldier_skin(faction as u8, &primary, &secondary)
+                }
+                None => g,
+            });
+            vm.pose_soldier(soldier.as_deref(), place, &**rt.log);
+        }
+        inner.mw2hud.as_mut().map_or(0, |h| {
+            h.set_class_screen(screen);
+            1
+        })
+    })
+}
+
+/// The player's names for the five custom classes: `names` is five 32-byte NUL-terminated UTF-8 strings (an
+/// empty one: MW2's "Custom Class N"). Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_class_names(rt: *const c_void, names: *const u8) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        if names.is_null() {
+            return 0;
+        }
+        let raw = unsafe { std::slice::from_raw_parts(names, mw2hud::CLASS_COUNT * 32) };
+        let names: [String; mw2hud::CLASS_COUNT] = std::array::from_fn(|i| {
+            let s = &raw[i * 32..(i + 1) * 32];
+            let end = s.iter().position(|b| *b == 0).unwrap_or(32);
+            String::from_utf8_lossy(&s[..end]).chars().filter(|c| !c.is_control()).collect()
+        });
+        let Ok(mut inner) = rt.inner.lock() else { return 0 };
+        inner.mw2hud.as_mut().map_or(0, |h| {
+            h.set_class_names(names);
+            1
+        })
+    })
+}
+
+/// The camouflages menu gun `index` can wear (bit N for CV_OPT_CAMO value N; 0 none: a gun without camouflage
+/// skins, or an import from before them). Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_gun_camos(rt: *const c_void, index: u32) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        let Ok(inner) = rt.inner.lock() else { return 0 };
+        let (Some(arms), Some(vm)) = (inner.arms.as_ref(), inner.vm.as_ref()) else { return 0 };
+        let Some(gun) = arms.menu.get(index as usize).and_then(|&id| arms.arsenal.gun(id)) else { return 0 };
+        vm.camos(&arms::variant_name(arms::base_name(&gun.name), &[]))
+    })
+}
+
+/// MW2's weapon group of menu gun `index` for the Create-a-Class screen: the CvClassGroup (1.. assault rifles,
+/// SMGs, LMGs, sniper rifles, Riot Shield, machine pistols, shotguns, handguns, launchers) in the low byte, its
+/// place in MW2's menu of that group in the next; 0 for a gun MW2's menus do not offer (or an import without
+/// the Create-a-Class catalogue). Optional export (ABI 10 addition).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_gun_group(rt: *const c_void, index: u32) -> u32 {
+    guard(0, || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return 0 };
+        let Ok(inner) = rt.inner.lock() else { return 0 };
+        let gun = class_gun(inner.arms.as_ref(), index as i32);
+        if gun.is_empty() {
+            return 0;
+        }
+        inner.mw2hud.as_ref().and_then(|h| h.class_group(&gun)).map_or(0, |(group, at)| group | (at.min(255) << 8))
+    })
+}
+
 /// Numbers of an imported MW2 weapon the host needs for the killstreaks' guns.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -3502,7 +4256,7 @@ mod tests {
         assert_eq!(offset_of!(CvMoveOutput, heading), 52);
         assert_eq!(offset_of!(CvMoveOutput, kick), 64);
         assert_eq!(offset_of!(CvMoveOutput, camera), 72);
-        assert_eq!(size_of::<CvMoveOutput>(), 96);
+        assert_eq!(size_of::<CvMoveOutput>(), 108);
         assert_eq!(offset_of!(CvMover, instance), 16);
         assert_eq!(offset_of!(CvMover, position), 24);
         assert_eq!(offset_of!(CvMover, box_min), 72);
@@ -4263,6 +5017,14 @@ mod tests {
             assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST + 9, 0.0), 1);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST, -1.0), 0);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST + 10, 5.0), 0, "past the last reward");
+            // MW2's perks, one per tier.
+            assert_eq!(cv_set_option(rt, CV_OPT_PERK1, 2.0), 1);
+            assert_eq!(cv_set_option(rt, CV_OPT_PERK2, 1.0), 1);
+            assert_eq!(cv_set_option(rt, CV_OPT_PERK3, 2.0), 1);
+            assert_eq!(cv_set_option(rt, CV_OPT_PERK2, 4.0), 1, "Danger Close");
+            assert_eq!(cv_set_option(rt, CV_OPT_PERK2, 5.0), 1, "Cold-Blooded");
+            assert_eq!(cv_set_option(rt, CV_OPT_PERK2, 6.0), 0, "no such pick");
+            assert_eq!(cv_set_option(rt, CV_OPT_PERK1, 0.0), 1);
         }
         // Kills count without CV_STREAK_ALLOWED too (in a vehicle, in a killstreak's view; the host
         // drops a story mission's); calling a reward in needs it.

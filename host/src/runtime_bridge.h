@@ -41,6 +41,7 @@ public:
         std::vector<CvVmVertex> vertices;
         std::vector<std::uint32_t> indices;
         std::vector<CvVmDraw> draws;
+        std::vector<CvVmDetail> details; // per draw; empty with a runtime without cv_vm_mesh_details
     };
     bool VmMesh(std::uint32_t meshId, VmMeshData& out);
     // MW2's third-person character (ABI 5): the ped's skeleton JSON and ground height in its
@@ -54,6 +55,11 @@ public:
     // The attachments one of them takes (bit k for the menu's attachment value k); all of them with an older
     // runtime that cannot tell.
     std::uint32_t Mw2GunAttachments(std::uint32_t index) const;
+    std::uint32_t Mw2SetGun(std::uint32_t slot, std::uint32_t pos) const; // 0: none (cv_mw2_set_gun)
+    // One of them's group on MW2's Create-a-Class screen (cv_mw2_gun_group; 0: none, or an older runtime).
+    std::uint32_t Mw2GunGroup(std::uint32_t index) const;
+    // The camouflages menu gun `index` has (bit N: CV_OPT_CAMO value N); 0 with a runtime without them.
+    std::uint32_t Mw2GunCamos(std::uint32_t index) const;
     std::uint32_t Mw2Grenades(std::vector<CvGrenade>& out);
     // MW2's crosshair and scope for this frame (false: none).
     bool Mw2Hud(float fovY, bool thirdPerson, CvMw2Hud& out);
@@ -84,6 +90,12 @@ public:
     float MeleeDamage(const char* name) const;
     // A bullet the Riot Shield stopped: MW2's hit and sound (nothing with an older runtime).
     void ShieldHit();
+    // The Create-a-Class screen in MW2's look this frame (null closes it); false with an older runtime.
+    bool ClassScreen(const CvClassScreen* screen);
+    // The custom classes' names (five 32-byte strings); false with a runtime without them.
+    bool ClassNames(const char* names);
+    // MW2's soldier in the world this frame; true when he is shown (false with a runtime without him).
+    bool WorldSoldier(const CvWorldSoldier& s);
     bool Refill();
     // The MW2 player's supplies (CvSupply): a pack, a found-guns run's start, a gun or a grenade found; with
     // CV_SUPPLY_GUNS the number of guns carried. 0: nothing taken, no MW2 gunner yet, or an older runtime.
@@ -141,8 +153,14 @@ private:
     CvMw2TextFn text_ = nullptr;     // optional
     CvMw2BlockedWhyFn blockedWhy_ = nullptr; // optional
     CvMw2GunAttachmentsFn gunAttachments_ = nullptr; // optional
+    CvMw2SetGunFn setGun_ = nullptr;                 // optional
+    CvMw2GunGroupFn gunGroup_ = nullptr;             // optional
+    CvMw2GunGroupFn gunCamos_ = nullptr;             // optional (cv_mw2_gun_camos: the same signature)
     CvMw2MeleeDamageFn meleeDamage_ = nullptr;       // optional
     CvMw2ShieldHitFn shieldHit_ = nullptr;           // optional
+    CvMw2ClassScreenFn classScreen_ = nullptr;       // optional
+    CvMw2ClassNamesFn classNames_ = nullptr;         // optional
+    CvMw2WorldSoldierFn worldSoldier_ = nullptr;     // optional
     CvMw2ScorebarFn scorebar_ = nullptr;     // optional
     CvMw2BoardNoticeFn boardNotice_ = nullptr; // optional
     CvAliasLoopFn aliasLoop_ = nullptr;        // optional
@@ -152,6 +170,7 @@ private:
     CvMw2SupplyFn supply_ = nullptr; // optional
     CvVmReadyImagesFn vmReadyImages_ = nullptr;
     CvVmFxFn vmFx_ = nullptr; // optional
+    CvVmMeshDetailsFn vmMeshDetails_ = nullptr; // optional
     CvMw2ReadyHashesFn readyHashes_ = nullptr;
     CvMw2LockKindFn lockKind_ = nullptr;
 };
