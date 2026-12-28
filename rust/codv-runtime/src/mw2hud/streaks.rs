@@ -16,6 +16,8 @@
 //! * the thermal FOF boxes on hostiles (cg ThermalVisionFOFOverlay: `hud_fofbox_hostile`
 //!   sized as the target's height x FoFIconScale 1.3, clamped to FoFIconMinSize 30 ..
 //!   FoFIconMaxSize 640);
+//! * the killcam (`killcam_fullscreen` as an ordinary killcam shows it: the dark red bars and the title;
+//!   _killcam.gsc's kc_timer under it and the skip message);
 //! * notices on any view: the Tactical Nuke's countdown and a crate's use hint and capture bar.
 use super::*;
 
@@ -27,6 +29,8 @@ pub enum ViewKind {
     Ac130,
     Chopper,
     TargetMap,
+    /// MW2's killcam (killcam_fullscreen and _killcam.gsc's timer).
+    Killcam,
 }
 
 /// The killstreak view of this frame, as the host describes it.
@@ -89,6 +93,15 @@ pub fn bind_keys(text: &str, action_slot: &str) -> String {
         .replace("{+usereload}", "E")
         .replace("{weapnext}", "Tab")
         .replace("{+actionslot 4}", action_slot)
+}
+
+/// MW2's text for a hint an import from before it lacks.
+fn fallback(key: &str) -> Option<&'static str> {
+    match key {
+        "PLATFORM_PRESS_TO_SKIP" => Some("Press^3 [{+activate}] ^7to skip"),
+        "PLATFORM_PRESS_TO_RESPAWN" => Some("Press^3 [{+activate}] ^7to respawn"),
+        _ => None,
+    }
 }
 
 /// A solid fill ("$white", "white", "$black" in MW2's menus): the host draws a missing image white.
@@ -327,8 +340,45 @@ impl Mw2Hud {
                 }
                 self.centre_crosshair(out, sp);
             }
+            ViewKind::Killcam => self.killcam(out, sp, v.seconds_left),
         }
         let _ = view;
+    }
+
+    /// MW2's killcam frame: `killcam_fullscreen`'s items for a killcam that is not the final one (their numbers),
+    /// and the time left in tenths (_killcam.gsc initKCElements: hudbig 1.0 at y 42, 0.85 grey).
+    fn killcam(&mut self, out: &mut Vec<Quad>, sp: &h::ScreenPlacement, seconds_left: f32) {
+        for (y, vertical) in [(-84.0, h::ALIGN_USER_MIN), (-65.0, h::ALIGN_USER_MAX)] {
+            let bar = Item {
+                background: "white".into(),
+                rect: [0.0, y, 640.0, 138.0],
+                align: [h::ALIGN_FULLSCREEN, vertical],
+                color: [0.49, 0.05, 0.03, 0.5],
+                ..Default::default()
+            };
+            self.menu_pic(out, sp, &bar, 1.0);
+        }
+        let title = Item {
+            rect: [0.0, 36.0, 1.0, 1.0],
+            align: [h::ALIGN_CENTER, h::ALIGN_USER_MIN],
+            color: [1.0; 4],
+            text_scale: 0.9,
+            font: 9,
+            text_align: 1,
+            text_style: 6,
+            ..Default::default()
+        };
+        let text = self.data.string("MP_KILLCAM").unwrap_or("KILLCAM").to_owned();
+        self.item_text(out, sp, &title, &text, title.color);
+        let timer = Item {
+            rect: [0.0, 42.0, 0.0, 0.0],
+            color: [0.85, 0.85, 0.85, 1.0],
+            text_scale: 0.5,
+            text_align: 1 | 8,
+            text_style: 3,
+            ..title
+        };
+        self.item_text(out, sp, &timer, &format!("{:.1}", seconds_left.max(0.0)), timer.color);
     }
 
     /// The hostile nearest the crosshair (within CHOPPER_LOCK_RADIUS of the screen's height), held
@@ -409,9 +459,12 @@ impl Mw2Hud {
             self.item_text(out, sp, &item, &countdown(s), item.color);
         }
         if !v.hint.is_empty() {
-            let text = self.data.string(&v.hint).map(|t| bind_keys(t, &self.key_label.clone()));
+            let text =
+                self.data.string(&v.hint).or_else(|| fallback(&v.hint)).map(|t| bind_keys(t, &self.key_label.clone()));
             if let Some(text) = text {
-                let item = text_item(70.0, 0.375, 0, [1.0; 4]);
+                // MW2's lower message (y 70); in the killcam, whose victim stands right there, just over the bar.
+                let y = if v.kind == ViewKind::Killcam { 150.0 } else { 70.0 };
+                let item = text_item(y, 0.375, 0, [1.0; 4]);
                 self.item_text(out, sp, &item, &text, item.color);
             }
             if let Some(p) = v.hint_progress {

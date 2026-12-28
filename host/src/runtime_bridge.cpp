@@ -60,6 +60,9 @@ bool RuntimeBridge::Load(const wchar_t* dllPath, const std::string& dataRoot, co
     classScreen_ = reinterpret_cast<CvMw2ClassScreenFn>(GetProcAddress(module_, "cv_mw2_class_screen"));
     classNames_ = reinterpret_cast<CvMw2ClassNamesFn>(GetProcAddress(module_, "cv_mw2_class_names"));
     worldSoldier_ = reinterpret_cast<CvMw2WorldSoldierFn>(GetProcAddress(module_, "cv_mw2_world_soldier"));
+    soldierRecord_ = reinterpret_cast<CvMw2SoldierRecordFn>(GetProcAddress(module_, "cv_mw2_soldier_record"));
+    soldierDeath_ = reinterpret_cast<CvMw2SoldierDeathFn>(GetProcAddress(module_, "cv_mw2_soldier_death"));
+    soldierReplay_ = reinterpret_cast<CvMw2SoldierReplayFn>(GetProcAddress(module_, "cv_mw2_soldier_replay"));
     scorebar_ = reinterpret_cast<CvMw2ScorebarFn>(GetProcAddress(module_, "cv_mw2_scorebar"));
     boardNotice_ = reinterpret_cast<CvMw2BoardNoticeFn>(GetProcAddress(module_, "cv_mw2_board_notice"));
     aliasLoop_ = reinterpret_cast<CvAliasLoopFn>(GetProcAddress(module_, "cv_alias_loop"));
@@ -319,6 +322,18 @@ bool RuntimeBridge::ClassScreen(const CvClassScreen* screen) {
 
 bool RuntimeBridge::WorldSoldier(const CvWorldSoldier& s) {
     return runtime_ && worldSoldier_ && worldSoldier_(runtime_, &s) != 0;
+}
+
+void RuntimeBridge::SoldierRecord(bool on) {
+    if (runtime_ && soldierRecord_) soldierRecord_(runtime_, on ? 1u : 0u);
+}
+
+bool RuntimeBridge::SoldierDeath(const CvSoldierDeath& d) {
+    return runtime_ && soldierDeath_ && soldierReplay_ && soldierDeath_(runtime_, &d) != 0;
+}
+
+bool RuntimeBridge::SoldierReplay(std::uint32_t msAgo, const CvWorldSoldier& s) {
+    return runtime_ && soldierReplay_ && soldierReplay_(runtime_, msAgo, &s) != 0;
 }
 
 bool RuntimeBridge::ClassNames(const char* names) {

@@ -10,7 +10,8 @@ namespace ksunits {
 
 void Units::Markers(std::vector<Marker>& out) const {
     using gta::Call;
-    if (crate_.on) out.push_back({{crate_.at.x, crate_.at.y, crate_.at.z + 1.4f}, "dpad_care_package"});
+    for (const Crate& c : crates_)
+        if (c.on) out.push_back({{c.at.x, c.at.y, c.at.z + 1.4f}, "dpad_care_package"});
     if (sentry_.on && sentry_.base && Call<BOOL>(gta::DOES_ENTITY_EXIST, sentry_.base)) {
         const Vector3 p = Call<Vector3>(gta::GET_ENTITY_COORDS, sentry_.base, FALSE);
         out.push_back({{p.x, p.y, p.z + 1.8f}, "dpad_sentry_gun"});
@@ -27,6 +28,14 @@ const Hash kPilotModel = util::Joaat("s_m_y_pilot_01");
 // The Precision Airstrike's jets: GTA's B-11 Strikeforce (an A-10 with a bomb bay), the Lazer on a game without
 // it or when it does not spawn.
 const Hash kStrikeforce = util::Joaat("strikeforce"), kLazer = util::Joaat("lazer");
+// The Harrier Strike's hovering jet: GTA's Hydra (a Harrier, hovering on its nozzles), the Lazer without it.
+const Hash kHydra = util::Joaat("hydra");
+// The Pave Low: GTA's Valkyrie (a military helicopter with door gunners), the Cargobob without it.
+const Hash kValkyrie = util::Joaat("valkyrie"), kCargobob = util::Joaat("cargobob");
+// The Stealth Bomber: GTA's Volatol (a strategic bomber), the Titan without it; the Emergency Airdrop's
+// cargo plane: the Titan (MW2's C-130).
+const Hash kVolatol = util::Joaat("volatol"), kTitan = util::Joaat("titan");
+const Hash kRocket = util::Joaat("WEAPON_VEHICLE_ROCKET");
 const Hash kCrateModels[] = {util::Joaat("prop_mil_crate_01"), util::Joaat("prop_box_wood02a")};
 const Hash kSentryBase = util::Joaat("prop_box_ammo03a");
 const Hash kMinigun = util::Joaat("WEAPON_MINIGUN");
@@ -52,6 +61,19 @@ void RemoveBlip(int& b) {
 
 V3 Coords(Entity e) {
     return ksworld::Of(Call<Vector3>(gta::GET_ENTITY_COORDS, e, FALSE));
+}
+
+// A shot with a weapon whose asset is not loaded does not fire: asked for when the killstreak is called in.
+void Arm(Hash weapon) {
+    Call<void>(gta::REQUEST_WEAPON_ASSET, weapon, 31, 0);
+}
+
+float FrameTime() {
+    return Call<float>(gta::GET_FRAME_TIME);
+}
+
+bool Alive(Ped p) {
+    return p && Call<BOOL>(gta::DOES_ENTITY_EXIST, p) && !Call<BOOL>(gta::IS_PED_DEAD_OR_DYING, p, TRUE);
 }
 
 V3 Chest(Ped p) {
@@ -85,53 +107,77 @@ V3 AimedPoint(Ped player, float range) {
 
 void Units::CallHelicopter(Ped player, util::LogFn log) {
     log_ = log;
-    EndHeli();
+    EndHeli(heli_);
     heli_.on = true;
     heli_.until = ksworld::Now() + ksrules::kHeliMs;
     heli_.rounds = ksrules::kHeliClip;
     heli_.model = ksworld::FirstModel({kHunter, kBuzzard});
     if (!heli_.model) heli_.model = kBuzzard;
     ksworld::Model(heli_.model), ksworld::Model(kPilotModel);
+    Arm(kMinigun);
     (void)player;
     util::Logf(log_, "CODV: attack helicopter inbound for %u s (%s)", ksrules::kHeliMs / 1000,
                heli_.model == kHunter ? "Hunter" : "Buzzard");
 }
 
-void Units::EndHeli() {
-    RemoveBlip(heli_.blip);
-    Delete(heli_.pilot);
-    Delete(heli_.vehicle);
-    heli_ = Heli{};
+void Units::CallPaveLow(Ped player, util::LogFn log) {
+    log_ = log;
+    EndHeli(pave_);
+    pave_.on = true;
+    pave_.pave = true;
+    pave_.until = ksworld::Now() + ksrules::kPaveLowMs;
+    pave_.model = ksworld::FirstModel({kValkyrie, kCargobob});
+    if (!pave_.model) pave_.model = kCargobob;
+    ksworld::Model(pave_.model), ksworld::Model(kPilotModel);
+    Arm(kMinigun);
+    (void)player;
+    util::Logf(log_, "CODV: Pave Low inbound for %u s (%s)", ksrules::kPaveLowMs / 1000,
+               pave_.model == kValkyrie ? "Valkyrie" : "Cargobob");
 }
 
-void Units::TickHeli(Ped player) {
+void Units::EndHeli(Heli& h) {
+    RemoveBlip(h.blip);
+    Delete(h.pilot);
+    Delete(h.vehicle);
+    h = Heli{};
+}
+
+void Units::TickHeli(Heli& heli_, Ped player) {
     if (!heli_.on) return;
     const std::uint32_t now = ksworld::Now();
     const V3 p = Coords(player);
     if (!heli_.vehicle) {
         if (!ksworld::Model(heli_.model) || !ksworld::Model(kPilotModel)) {
-            if (now > heli_.until) EndHeli();
+            if (now > heli_.until) EndHeli(heli_);
             return;
         }
         const float heading = Call<float>(gta::GET_ENTITY_HEADING, player);
         const V3 back = ksworld::Direction(0.0f, heading);
         heli_.vehicle = Call<Vehicle>(gta::CREATE_VEHICLE, heli_.model, p.x - back.x * 150.0f, p.y - back.y * 150.0f,
                                       p.z + kHeliHeight + 30.0f, heading, FALSE, FALSE, FALSE);
-        if (!heli_.vehicle && heli_.model != kBuzzard) {
-            // It did not spawn: the Buzzard comes instead, next frame.
-            util::Logf(log_, "CODV: the Hunter did not spawn; the attack helicopter is the Buzzard");
-            heli_.model = kBuzzard;
+        const Hash fallback = heli_.pave ? kCargobob : kBuzzard;
+        if (!heli_.vehicle && heli_.model != fallback) {
+            // It did not spawn: the fallback comes instead, next frame.
+            util::Logf(log_, "CODV: the %s did not spawn; it comes as the %s", heli_.pave ? "Valkyrie" : "Hunter",
+                       heli_.pave ? "Cargobob" : "Buzzard");
+            heli_.model = fallback;
             ksworld::Model(heli_.model);
             return;
         }
         if (!heli_.vehicle) {
-            EndHeli();
+            EndHeli(heli_);
             return;
         }
         Call<void>(gta::SET_ENTITY_AS_MISSION_ENTITY, heli_.vehicle, TRUE, TRUE);
         Call<void>(gta::SET_VEHICLE_ENGINE_ON, heli_.vehicle, TRUE, TRUE, FALSE);
         Call<void>(gta::SET_HELI_BLADES_FULL_SPEED, heli_.vehicle);
         Call<void>(gta::FREEZE_ENTITY_POSITION, heli_.vehicle, TRUE);
+        // The Pave Low: twice the Attack Helicopter's health (_helicopter.gsc heli_maxhealth * 2).
+        if (heli_.pave) {
+            Call<void>(gta::SET_ENTITY_MAX_HEALTH, heli_.vehicle, 2000);
+            Call<void>(gta::SET_ENTITY_HEALTH, heli_.vehicle, 2000, 0, 0);
+            Call<void>(gta::SET_VEHICLE_BODY_HEALTH, heli_.vehicle, 2000.0f);
+        }
         heli_.pilot = Call<Ped>(gta::CREATE_PED_INSIDE_VEHICLE, heli_.vehicle, 26, kPilotModel, -1, FALSE, FALSE);
         if (heli_.pilot) {
             Call<void>(gta::SET_PED_RELATIONSHIP_GROUP_HASH, heli_.pilot, Call<Hash>(gta::GET_PED_RELATIONSHIP_GROUP_HASH, player));
@@ -154,19 +200,35 @@ void Units::TickHeli(Ped player) {
     if (now >= heli_.until && !heli_.leaving) heli_.leaving = true, heli_.until = now + 8000;
     if (heli_.leaving) {
         // heli_leave: up and away, then gone.
-        at = ksworld::Add(at, {0.0f, 0.0f, 0.35f});
-        at.y += 0.9f;
+        // The way its nose points, at the speed of 60 fps's 0.9 m a frame whatever the frame rate.
+        const float frames = FrameTime() * 60.0f;
+        const V3 ahead = ksworld::Direction(0.0f, Call<float>(gta::GET_ENTITY_HEADING, heli_.vehicle));
+        at = ksworld::Add(at, ksworld::Add(ksworld::Scale(ahead, 0.9f * frames), {0.0f, 0.0f, 0.35f * frames}));
         Call<void>(gta::SET_ENTITY_COORDS_NO_OFFSET, heli_.vehicle, at.x, at.y, at.z, FALSE, FALSE, FALSE);
-        if (now >= heli_.until) EndHeli();
+        if (now >= heli_.until) EndHeli(heli_);
         return;
     }
     // Circle the player, closing in smoothly from where it came in.
     const float t = static_cast<float>(now % (static_cast<std::uint32_t>(kHeliTurnSeconds * 1000.0f))) / 1000.0f;
     const float centre[3] = {p.x, p.y, p.z};
     float goal[3];
-    ksrules::Orbit(centre, kHeliRadius, kHeliHeight, 0.0f, t, kHeliTurnSeconds, goal);
-    at = {at.x + (goal[0] - at.x) * 0.02f, at.y + (goal[1] - at.y) * 0.02f, at.z + (goal[2] - at.z) * 0.02f};
+    // The Pave Low flies the other side of the circle, higher and wider, so the two never meet.
+    const float from = heli_.pave ? 180.0f : 0.0f;
+    ksrules::Orbit(centre, kHeliRadius + (heli_.pave ? 8.0f : 0.0f), kHeliHeight + (heli_.pave ? 10.0f : 0.0f), from, t,
+                   kHeliTurnSeconds, goal);
+    const float ease = ksrules::Ease(0.02f, FrameTime());
+    at = {at.x + (goal[0] - at.x) * ease, at.y + (goal[1] - at.y) * ease, at.z + (goal[2] - at.z) * ease};
     Call<void>(gta::SET_ENTITY_COORDS_NO_OFFSET, heli_.vehicle, at.x, at.y, at.z, FALSE, FALSE, FALSE);
+    if (heli_.pave) {
+        // Its nose along its path (heli_fly_loop_path), the door guns doing the aiming.
+        const float turn = Call<float>(gta::GET_ENTITY_HEADING, heli_.vehicle);
+        const float path = std::hypot(goal[0] - at.x, goal[1] - at.y) > 25.0f
+                               ? HeadingTo(at, {goal[0], goal[1], goal[2]})
+                               : ksrules::OrbitAngle(from, t, kHeliTurnSeconds);
+        Call<void>(gta::SET_ENTITY_HEADING, heli_.vehicle, ksrules::TurnTo(turn, path, 60.0f * FrameTime()));
+        FirePaveLow(heli_, at, player);
+        return;
+    }
     // heli_targeting_delay: a new target each 0.5 s, the nearest hostile it can see.
     if (now >= heli_.nextTarget) {
         heli_.nextTarget = now + ksrules::kHeliTargetMs;
@@ -194,6 +256,43 @@ void Units::TickHeli(Ped player) {
         }
     }
     Call<void>(gta::SET_ENTITY_HEADING, heli_.vehicle, face);
+}
+
+void Units::FirePaveLow(Heli& h, V3 at, Ped player) {
+    // makeGunShip: a minigun in each door, on its own: the nearest hostile it sees on its side, bursts of 40..80
+    // rounds 0.1 s apart, 1..2 s between bursts.
+    const std::uint32_t now = ksworld::Now();
+    const V3 right = ksworld::Direction(0.0f, Call<float>(gta::GET_ENTITY_HEADING, h.vehicle) - 90.0f);
+    V3 muzzle[2];
+    for (int d = 0; d < 2; ++d)
+        muzzle[d] = ksworld::Add(ksworld::Add(at, ksworld::Scale(right, d == 0 ? -1.8f : 1.8f)), {0.0f, 0.0f, -0.8f});
+    // Metres to the door's own side of the helicopter.
+    const auto side = [&](int d, V3 q) {
+        const float out = (q.x - at.x) * right.x + (q.y - at.y) * right.y;
+        return d == 0 ? -out : out;
+    };
+    if (now >= h.nextTarget) {
+        h.nextTarget = now + ksrules::kHeliTargetMs;
+        h.doors[0].target = h.doors[1].target = 0;
+        for (Ped p : ksworld::Hostiles(player, at, ksrules::kHeliRange * ksrules::kUnit, 10)) {
+            const V3 q = Chest(p);
+            const int d = side(0, q) > 0.0f ? 0 : 1;
+            if (!h.doors[d].target && ksworld::Visible(muzzle[d], q, h.vehicle)) h.doors[d].target = p;
+            if (h.doors[0].target && h.doors[1].target) break;
+        }
+    }
+    for (int d = 0; d < 2; ++d) {
+        Heli::Door& gun = h.doors[d];
+        if (now < gun.pauseUntil || now < gun.nextShot || !Alive(gun.target)) continue;
+        const V3 q = Chest(gun.target);
+        if (side(d, q) <= 0.0f) continue; // gone round to the other side: the other gun's
+        if (gun.burst == 0) gun.burst = Between(ksrules::kPaveLowBurstMin, ksrules::kPaveLowBurstMax);
+        gun.nextShot = now + ksrules::kPaveLowShotMs;
+        const float sx = static_cast<float>(ksworld::Random() % 200) / 100.0f - 1.0f;
+        const float sy = static_cast<float>(ksworld::Random() % 200) / 100.0f - 1.0f;
+        ksworld::Bullet(muzzle[d], {q.x + sx, q.y + sy, q.z}, 30, kMinigun);
+        if (--gun.burst == 0) gun.pauseUntil = now + Between(ksrules::kPaveLowPauseMinMs, ksrules::kPaveLowPauseMaxMs);
+    }
 }
 
 // ---- Sentry Gun ---------------------------------------------------------------------------
@@ -273,27 +372,74 @@ void Units::TickSentry(RuntimeBridge& runtime, Ped player) {
 
 // ---- Care Package ---------------------------------------------------------------------------
 
-void Units::DropCarePackage(Ped player, util::LogFn log) {
-    log_ = log;
-    EndCrate();
-    crate_.on = true;
-    crate_.at = AimedPoint(player, 40.0f);
-    crate_.dropAt = ksworld::Now() + ksrules::kCrateDelayMs;
-    crate_.until = crate_.dropAt + ksrules::kCrateLifeMs;
-    crate_.content = ksrules::CrateContent(ksworld::Random());
+void Units::MarkCrate(V3 at, std::uint32_t delayMs, std::uint32_t content) {
+    Crate c;
+    c.on = true;
+    c.at = at;
+    c.dropAt = ksworld::Now() + delayMs;
+    c.until = c.dropAt + ksrules::kCrateLifeMs;
+    c.content = content;
     ksworld::Ptfx("core");
     for (Hash h : kCrateModels) ksworld::Model(h);
-    util::Logf(log_, "CODV: care package marked (holds %u)", crate_.content);
+    crates_.push_back(c);
 }
 
-void Units::EndCrate() {
-    if (crate_.flare) Call<void>(gta::STOP_PARTICLE_FX_LOOPED, crate_.flare, FALSE);
-    RemoveBlip(crate_.blip);
-    Delete(crate_.object);
-    crate_ = Crate{};
+void Units::DropCarePackage(Ped player, util::LogFn log) {
+    log_ = log;
+    const std::uint32_t content = ksrules::CrateContent(ksworld::Random());
+    MarkCrate(AimedPoint(player, 40.0f), ksrules::kCrateDelayMs, content);
+    util::Logf(log_, "CODV: care package marked (holds %u)", content);
 }
 
-void Units::TickCrate(RuntimeBridge& runtime, Ped player, CvStreakView& view, std::uint32_t& give) {
+void Units::EmergencyAirdrop(Ped player, util::LogFn log) {
+    log_ = log;
+    // doC130FlyBy: the plane comes from the player's side over the marker; the four crates fall one after the
+    // other along its path (0.1 s apart at 2000 units/s: 5 m).
+    const V3 at = AimedPoint(player, 40.0f);
+    const V3 p = Coords(player);
+    const float heading = HeadingTo(p, at);
+    const V3 fwd = ksworld::Direction(0.0f, heading);
+    const float gap = 2000.0f * ksrules::kUnit * static_cast<float>(ksrules::kMegaCrateGapMs) / 1000.0f;
+    for (int i = 0; i < ksrules::kMegaCrates; ++i) {
+        V3 c = ksworld::Add(at, ksworld::Scale(fwd, gap * (static_cast<float>(i) - 1.5f)));
+        c.z = ksworld::Ground(c);
+        MarkCrate(c, ksrules::kCrateDelayMs + ksrules::kMegaCrateGapMs * static_cast<std::uint32_t>(i),
+                  ksrules::MegaCrateContent(ksworld::Random()));
+    }
+    // The cargo plane over the marker as the crates fall (CODV's: MW2 flies its C-130; here GTA's Titan).
+    Delete(cargo_.vehicle); // one still on its way out goes
+    cargo_ = Flyby{};
+    cargo_.on = true;
+    cargo_.model = kTitan;
+    cargo_.heading = heading;
+    cargo_.from = {at.x - fwd.x * 600.0f, at.y - fwd.y * 600.0f, at.z + kJetHeight};
+    cargo_.to = {at.x + fwd.x * 600.0f, at.y + fwd.y * 600.0f, at.z + kJetHeight};
+    cargo_.flyMs = static_cast<std::uint32_t>(1200.0f / (2000.0f * ksrules::kUnit) * 1000.0f);
+    cargo_.start = ksworld::Now() + ksrules::kCrateDelayMs - cargo_.flyMs / 2;
+    cargo_.target = at;
+    ksworld::Model(kTitan);
+    util::Logf(log_, "CODV: emergency airdrop marked (%d crates)", ksrules::kMegaCrates);
+}
+
+void Units::EndCrate(Crate& c) {
+    if (c.flare) Call<void>(gta::STOP_PARTICLE_FX_LOOPED, c.flare, FALSE);
+    RemoveBlip(c.blip);
+    Delete(c.object);
+    c = Crate{};
+}
+
+void Units::EndCrates() {
+    for (Crate& c : crates_) EndCrate(c);
+    crates_.clear();
+}
+
+bool Units::AtCrate() const {
+    for (const Crate& c : crates_)
+        if (c.reach) return true;
+    return false;
+}
+
+void Units::TickCrate(Crate& crate_, RuntimeBridge& runtime, Ped player, CvStreakView& view, std::uint32_t& give) {
     if (!crate_.on) return;
     const std::uint32_t now = ksworld::Now();
     const V3 at = crate_.at;
@@ -315,13 +461,13 @@ void Units::TickCrate(RuntimeBridge& runtime, Ped player, CvStreakView& view, st
             Call<void>(gta::SET_ENTITY_VELOCITY, crate_.object, 0.0f, 0.0f, -20.0f);
             crate_.dropped = true;
         } else if (now > crate_.dropAt + 5000) {
-            EndCrate(); // no crate model could load
+            EndCrate(crate_); // no crate model could load
             return;
         }
     }
     if (!crate_.dropped) return;
     if (!Call<BOOL>(gta::DOES_ENTITY_EXIST, crate_.object) || now >= crate_.until) {
-        EndCrate();
+        EndCrate(crate_);
         return;
     }
     const V3 c = Coords(crate_.object);
@@ -336,7 +482,8 @@ void Units::TickCrate(RuntimeBridge& runtime, Ped player, CvStreakView& view, st
     const bool atCrate = ksworld::Distance(Coords(player), c) <= ksrules::kCrateUseRange &&
                       Call<BOOL>(gta::IS_PED_ON_FOOT, player);
     crate_.reach = atCrate;
-    if (!atCrate) {
+    // Crates side by side (the Emergency Airdrop's) open one at a time: the first in reach.
+    if (!atCrate || view.hint[0] || give) {
         crate_.holdSince = 0;
         return;
     }
@@ -359,13 +506,47 @@ void Units::TickCrate(RuntimeBridge& runtime, Ped player, CvStreakView& view, st
     util::Logf(log_, "CODV: care package opened (%u)", crate_.content);
     view.hint[0] = 0;
     view.flags &= ~CV_VIEW_HINT_PROGRESS;
-    EndCrate();
+    EndCrate(crate_);
+    // E still held starts the next one's bar anew, not half way.
+    for (Crate& other : crates_) other.holdSince = 0;
 }
 
 // ---- Precision Airstrike ---------------------------------------------------------------------
 
-void Units::Airstrike(RuntimeBridge&, V3 at, float heading, util::LogFn log) {
+void Units::Airstrike(RuntimeBridge&, V3 at, float heading, util::LogFn log, Strike kind) {
     log_ = log;
+    if (kind == Strike::Stealth) {
+        // doBomberStrike: one bomber along the heading, 12000 units before the target to 48000 past it.
+        const V3 fwd = ksworld::Direction(0.0f, heading);
+        const float back = ksrules::kStealthBack * ksrules::kUnit, ahead = ksrules::kStealthAhead * ksrules::kUnit;
+        Delete(bomber_.vehicle); // one still on its way out goes
+        bomber_ = Flyby{};
+        bomber_.on = true;
+        bomber_.model = ksworld::FirstModel({kVolatol, kTitan});
+        if (!bomber_.model) bomber_.model = kTitan;
+        ksworld::Model(bomber_.model);
+        bomber_.heading = heading;
+        bomber_.target = at;
+        bomber_.from = {at.x - fwd.x * back, at.y - fwd.y * back, at.z + kJetHeight};
+        bomber_.to = {at.x + fwd.x * ahead, at.y + fwd.y * ahead, at.z + kJetHeight};
+        bomber_.start = ksworld::Now();
+        bomber_.flyMs = static_cast<std::uint32_t>((back + ahead) / (ksrules::kStealthSpeed * ksrules::kUnit) * 1000.0f);
+        util::Logf(log_, "CODV: stealth bomber at %.0f %.0f (%s)", at.x, at.y, bomber_.model == kVolatol ? "Volatol" : "Titan");
+        return;
+    }
+    if (kind == Strike::Harrier) {
+        // callStrike "harrier": the airstrike's two jets, then 1.5..2.5 s later the one that stays.
+        EndHarrier();
+        harrier_.on = true;
+        harrier_.model = ksworld::FirstModel({kHydra, kLazer});
+        if (!harrier_.model) harrier_.model = kLazer;
+        ksworld::Model(harrier_.model);
+        Arm(kMinigun), Arm(kRocket);
+        const V3 fwd = ksworld::Direction(0.0f, heading);
+        harrier_.from = {at.x - fwd.x * kJetHalfPath, at.y - fwd.y * kJetHalfPath, at.z + kJetHeight};
+        harrier_.at = {at.x, at.y, ksworld::Ground(at) + ksrules::kHarrierHover};
+        harrier_.rockets = ksrules::kHarrierRockets;
+    }
     strikeAt_ = at;
     strikeHeading_ = heading;
     strikePending_ = true;
@@ -382,7 +563,177 @@ void Units::Airstrike(RuntimeBridge&, V3 at, float heading, util::LogFn log) {
     j.flyMs = static_cast<std::uint32_t>(2.0f * kJetHalfPath / kJetSpeed * 1000.0f);
     j.bombAt = j.start + j.flyMs / 2 - 400;
     jets_.push_back(j);
-    util::Logf(log_, "CODV: precision airstrike at %.0f %.0f (%s)", at.x, at.y, jetModel_ == kStrikeforce ? "B-11" : "Lazer");
+    if (harrier_.on && !harrier_.spawned) harrier_.spawnAt = secondJetAt_ + Between(1500, 2500);
+    util::Logf(log_, "CODV: %s at %.0f %.0f (%s)", kind == Strike::Harrier ? "harrier strike" : "precision airstrike", at.x, at.y,
+               jetModel_ == kStrikeforce ? "B-11" : "Lazer");
+}
+
+// ---- Harrier Strike: the jet that stays -------------------------------------------------------
+
+void Units::EndHarrier() {
+    RemoveBlip(harrier_.blip);
+    Delete(harrier_.vehicle);
+    harrier_ = Harrier{};
+}
+
+void Units::TickHarrier(RuntimeBridge& runtime, Ped player) {
+    if (!harrier_.on) return;
+    const std::uint32_t now = ksworld::Now();
+    if (!harrier_.spawned) {
+        if (now < harrier_.spawnAt || !ksworld::Model(harrier_.model)) return;
+        harrier_.vehicle = Call<Vehicle>(gta::CREATE_VEHICLE, harrier_.model, harrier_.from.x, harrier_.from.y, harrier_.from.z,
+                                         HeadingTo(harrier_.from, harrier_.at), FALSE, FALSE, FALSE);
+        Call<void>(gta::SET_MODEL_AS_NO_LONGER_NEEDED, harrier_.model);
+        if (!harrier_.vehicle) {
+            EndHarrier();
+            return;
+        }
+        harrier_.spawned = true;
+        harrier_.until = now + ksrules::kHarrierMs;
+        Call<void>(gta::SET_ENTITY_AS_MISSION_ENTITY, harrier_.vehicle, TRUE, TRUE);
+        Call<void>(gta::FREEZE_ENTITY_POSITION, harrier_.vehicle, TRUE);
+        Call<void>(gta::SET_VEHICLE_ENGINE_ON, harrier_.vehicle, TRUE, TRUE, FALSE);
+        Call<void>(gta::CONTROL_LANDING_GEAR, harrier_.vehicle, 3);
+        // The Hydra on its nozzles: hovering, as MW2's Harrier does over the target.
+        if (harrier_.model == kHydra) Call<void>(gta::SET_VEHICLE_FLIGHT_NOZZLE_POSITION_IMMEDIATE, harrier_.vehicle, 1.0f);
+        harrier_.blip = Call<int>(gta::ADD_BLIP_FOR_ENTITY, harrier_.vehicle);
+        if (harrier_.blip) Call<void>(gta::SET_BLIP_COLOUR, harrier_.blip, kBlipBlue);
+    }
+    if (!Call<BOOL>(gta::DOES_ENTITY_EXIST, harrier_.vehicle) || Call<BOOL>(gta::IS_ENTITY_DEAD, harrier_.vehicle, FALSE)) {
+        Call<void>(gta::FREEZE_ENTITY_POSITION, harrier_.vehicle, FALSE); // shot down: GTA's wreck falls
+        RemoveBlip(harrier_.blip);
+        harrier_ = Harrier{};
+        return;
+    }
+    V3 at = Coords(harrier_.vehicle);
+    if (now >= harrier_.until && !harrier_.leaving) {
+        // harrierLeave: up and away.
+        harrier_.leaving = true;
+        harrier_.until = now + 6000;
+        runtime.PlayAlias("harrier_fly_away");
+    }
+    if (harrier_.leaving) {
+        const float frames = FrameTime() * 60.0f;
+        const V3 ahead = ksworld::Direction(0.0f, Call<float>(gta::GET_ENTITY_HEADING, harrier_.vehicle));
+        at = ksworld::Add(at, ksworld::Add(ksworld::Scale(ahead, 1.6f * frames), {0.0f, 0.0f, 0.5f * frames}));
+        Call<void>(gta::SET_ENTITY_COORDS_NO_OFFSET, harrier_.vehicle, at.x, at.y, at.z, FALSE, FALSE, FALSE);
+        if (now >= harrier_.until) EndHarrier();
+        return;
+    }
+    // Into the hover over the target, then a slow drift around it (randomHarrierMovement's small moves).
+    const float t = static_cast<float>(now % 12000) / 12000.0f * 6.2831853f;
+    const V3 goal = {harrier_.at.x + std::cos(t) * 6.0f, harrier_.at.y + std::sin(t) * 6.0f, harrier_.at.z};
+    const float ease = ksrules::Ease(0.03f, FrameTime());
+    at = {at.x + (goal.x - at.x) * ease, at.y + (goal.y - at.y) * ease, at.z + (goal.z - at.z) * ease};
+    Call<void>(gta::SET_ENTITY_COORDS_NO_OFFSET, harrier_.vehicle, at.x, at.y, at.z, FALSE, FALSE, FALSE);
+    // harrierGetTargets / isTarget: the nearest hostile it sees, within 8192 units and not under 768.
+    if (now >= harrier_.nextTarget) {
+        harrier_.nextTarget = now + 500;
+        harrier_.target = 0;
+        for (Ped h : ksworld::Hostiles(player, at, ksrules::kHarrierRange * ksrules::kUnit, 8)) {
+            const V3 c = Chest(h);
+            if (std::hypot(c.x - at.x, c.y - at.y) < ksrules::kHarrierMinRange * ksrules::kUnit) continue;
+            if (ksworld::Visible(ksworld::Add(at, {0.0f, 0.0f, -1.5f}), c, harrier_.vehicle)) {
+                harrier_.target = h;
+                break;
+            }
+        }
+    }
+    if (Alive(harrier_.target)) {
+        const V3 target = Chest(harrier_.target);
+        // SetLookAtEnt: it turns to the target at 45 degrees a second, and fires once it faces it.
+        const float face = HeadingTo(at, target);
+        const float nose = ksrules::TurnTo(Call<float>(gta::GET_ENTITY_HEADING, harrier_.vehicle), face,
+                                           ksrules::kHarrierYawSpeed * FrameTime());
+        Call<void>(gta::SET_ENTITY_HEADING, harrier_.vehicle, nose);
+        if (std::fabs(ksrules::TurnBetween(nose, face)) > ksrules::kHarrierTolerance) return;
+        const V3 gun = ksworld::Add(at, {0.0f, 0.0f, -1.2f});
+        // fireOnTarget: harrier_20mm_mp, 25 rounds 0.1 s apart, then 1 s.
+        if (now >= harrier_.pauseUntil && now >= harrier_.nextShot) {
+            if (harrier_.burst == 0) {
+                harrier_.burst = ksrules::kHarrierBurst;
+                runtime.PlayAlias("weap_cobra_20mm_fire_npc");
+            }
+            harrier_.nextShot = now + ksrules::kHarrierShotMs;
+            const float sx = static_cast<float>(ksworld::Random() % 200) / 100.0f - 1.0f;
+            ksworld::Bullet(gun, {target.x + sx, target.y - sx, target.z}, 30, kMinigun);
+            if (--harrier_.burst == 0) harrier_.pauseUntil = now + ksrules::kHarrierBurstPauseMs;
+        }
+        // fireMissile: six FFAR rockets, never at a target under 512 units.
+        if (harrier_.rockets > 0 && now >= harrier_.nextRocket &&
+            std::hypot(target.x - at.x, target.y - at.y) >= ksrules::kHarrierRocketMin * ksrules::kUnit) {
+            harrier_.nextRocket = now + ksrules::kHarrierRocketMs;
+            --harrier_.rockets;
+            ksworld::Bullet(gun, target, 100, kRocket);
+        }
+    }
+}
+
+// ---- Stealth Bomber and the Emergency Airdrop's cargo plane ------------------------------------
+
+namespace {
+// The plane on its line `f` (0..1) along; false once its time is up.
+bool FlyAlong(Vehicle& v, Hash model, V3 from, V3 to, float heading, float f) {
+    const V3 at = ksworld::Add(from, ksworld::Scale(ksworld::Add(to, ksworld::Scale(from, -1.0f)), f));
+    if (!v && f < 0.9f && ksworld::Model(model)) {
+        v = Call<Vehicle>(gta::CREATE_VEHICLE, model, at.x, at.y, at.z, heading, FALSE, FALSE, FALSE);
+        if (v) {
+            Call<void>(gta::SET_ENTITY_AS_MISSION_ENTITY, v, TRUE, TRUE);
+            Call<void>(gta::FREEZE_ENTITY_POSITION, v, TRUE);
+            Call<void>(gta::SET_ENTITY_COLLISION, v, FALSE, FALSE);
+            Call<void>(gta::SET_VEHICLE_ENGINE_ON, v, TRUE, TRUE, FALSE);
+            Call<void>(gta::CONTROL_LANDING_GEAR, v, 3);
+            Call<void>(gta::SET_MODEL_AS_NO_LONGER_NEEDED, model);
+        }
+    }
+    if (v) {
+        Call<void>(gta::SET_ENTITY_COORDS_NO_OFFSET, v, at.x, at.y, at.z, FALSE, FALSE, FALSE);
+        Call<void>(gta::SET_ENTITY_HEADING, v, heading);
+    }
+    return f < 1.0f;
+}
+} // namespace
+
+void Units::TickBomber(RuntimeBridge& runtime) {
+    if (!bomber_.on) return;
+    const std::uint32_t now = ksworld::Now();
+    const float f = static_cast<float>(now - bomber_.start) / static_cast<float>(std::max<std::uint32_t>(bomber_.flyMs, 1));
+    const V3 at = ksworld::Add(bomber_.from, ksworld::Scale(ksworld::Add(bomber_.to, ksworld::Scale(bomber_.from, -1.0f)), std::min(f, 1.0f)));
+    if (!FlyAlong(bomber_.vehicle, bomber_.model, bomber_.from, bomber_.to, bomber_.heading, f)) {
+        Delete(bomber_.vehicle);
+        bomber_ = Flyby{};
+        return;
+    }
+    // bomberDropBombs: within 4500 units of the target a bomb every 0.1 s within 512 units of under the plane
+    // (callStrike_bomb); the sonic boom inside 1500.
+    const float d = std::hypot(at.x - bomber_.target.x, at.y - bomber_.target.y) / ksrules::kUnit;
+    if (d < 1500.0f && !bomber_.boom) {
+        bomber_.boom = true;
+        runtime.PlayAlias("veh_b2_sonic_boom");
+    }
+    if (d >= ksrules::kStealthBombRange || now < bomber_.nextBomb) return;
+    bomber_.nextBomb = now + ksrules::kStealthBombMs;
+    const float a = static_cast<float>(ksworld::Random() % 360) * 3.14159265f / 180.0f;
+    const float r = static_cast<float>(ksworld::Random() % 1000) / 1000.0f * ksrules::kStealthScatter * ksrules::kUnit;
+    V3 b = {at.x + std::cos(a) * r, at.y + std::sin(a) * r, at.z};
+    b.z = ksworld::Ground(b);
+    ksworld::Explode(b, ksworld::kExpTankShell, ksrules::kStealthRadius, 0.4f);
+    if (ksworld::Random() % 3 == 0) runtime.PlayAlias("exp_airstrike_bomb");
+}
+
+void Units::TickCargo(RuntimeBridge& runtime) {
+    if (!cargo_.on) return;
+    const std::uint32_t now = ksworld::Now();
+    if (static_cast<int>(now - cargo_.start) < 0) return;
+    const float f = static_cast<float>(now - cargo_.start) / static_cast<float>(std::max<std::uint32_t>(cargo_.flyMs, 1));
+    if (f > 0.45f && !cargo_.boom) {
+        cargo_.boom = true; // doC130FlyBy: the boom as it comes over the marker
+        runtime.PlayAlias("veh_ac130_sonic_boom");
+    }
+    if (!FlyAlong(cargo_.vehicle, cargo_.model, cargo_.from, cargo_.to, cargo_.heading, f)) {
+        Delete(cargo_.vehicle);
+        cargo_ = Flyby{};
+    }
 }
 
 void Units::TickJets(RuntimeBridge& runtime) {
@@ -608,18 +959,27 @@ void Units::Grace(bool on) {
 
 void Units::Tick(RuntimeBridge& runtime, Ped player, CvStreakView& view, std::uint32_t& give) {
     if (grace_ && static_cast<int>(ksworld::Now() - graceUntil_) >= 0) Grace(false);
-    TickHeli(player);
+    TickHeli(heli_, player);
+    TickHeli(pave_, player);
     TickSentry(runtime, player);
-    TickCrate(runtime, player, view, give);
+    for (Crate& c : crates_) TickCrate(c, runtime, player, view, give);
+    crates_.erase(std::remove_if(crates_.begin(), crates_.end(), [](const Crate& c) { return !c.on; }), crates_.end());
     TickJets(runtime);
+    TickHarrier(runtime, player);
+    TickBomber(runtime);
+    TickCargo(runtime);
     TickNuke(runtime, player, view);
     TickAftermath();
 }
 
 void Units::Stop() {
-    EndHeli();
+    EndHeli(heli_);
+    EndHeli(pave_);
     EndSentry();
-    EndCrate();
+    EndCrates();
+    EndHarrier();
+    Delete(bomber_.vehicle), bomber_ = Flyby{};
+    Delete(cargo_.vehicle), cargo_ = Flyby{};
     for (Jet& j : jets_) Delete(j.vehicle);
     jets_.clear();
     strikePending_ = false;

@@ -11,7 +11,7 @@
 
 Modern Warfare 2 gameplay in **GTA V Legacy** Story Mode, through ScriptHookV. Switch CODV on and you play as an
 MW2 soldier in Los Santos: MW2's own movement (sprint, slide, mantle, prone), its weapons with their real fire
-rates, spread, kick and reloads, its first-person view models, sounds and HUD, and all ten of its killstreaks,
+rates, spread, kick and reloads, its first-person view models, sounds and HUD, and all fifteen of its killstreaks,
 from the UAV to the Tactical Nuke. GTA keeps the world: its traffic, police, vehicles and everything else.
 
 CODV is built the way SK8V brings Skate 3 to GTA: Modern Warfare 2's own engine code, from
@@ -71,7 +71,7 @@ menu) hands everything back to GTA. Each switch-on brings new random MW2 guns (b
 | Flashlight on / off (`FlashlightKey`, `FlashlightChord`) | H | Back + Y |
 | In a shop (Ammu-Nation, clothes, barber, tattoo, masks): GTA has you, then its "press E" | hold E, then E | hold D-pad right, then D-pad right |
 | Take a ladder | walk into it | Y |
-| Third-person camera (`ThirdPersonKey=1`; off by default) | C | Back |
+| Third-person camera (`ThirdPersonKey=0` turns the key off) | C | Back |
 | Create a Class: guns, attachments, grenades, perks (`ClassKey`, `ClassChord`) | B | Back + X |
 | CODV menu | + (or numpad +; `MenuKey`) | Back + LB |
 
@@ -125,9 +125,13 @@ T throws MW2's special grenade (`Tactical`, two carried): the flashbang (the hos
 and your own screen goes white if you look at it), the stun (shorter) or the smoke (a cloud to get away in).
 
 **View, body and sound.** MW2's first-person arms and guns, animated by MW2's own animation code (raise, fire,
-aim, reload, sprint, melee, with MW2's bob, sway and kick). In third person your GTA character keeps its look
-and moves with MW2's animations. Weapon sounds are MW2's, played inside GTA's own audio, so GTA's volume
+aim, reload, sprint, melee, with MW2's bob, sway and kick). In third person (C) MW2's soldier stands in for
+your character, with his faction, MW2's animations and the class's gun (`ThirdPersonModel=0`: your GTA character). Weapon sounds are MW2's, played inside GTA's own audio, so GTA's volume
 settings and pause apply.
+
+**Killcam.** In Free Roam, die by someone's hand and MW2's killcam plays the last five seconds from your killer's
+eyes, your soldier falling with MW2's death animation; E (D-pad right) skips it. `Killcam=0` and `DeathAnimation=0`
+turn them off.
 
 **HUD.** MW2's compass, crosshair, sniper scopes and the Javelin's CLU view, the weapon bar with rounds, spare
 ammo and frags, the hit marker, damage direction arrows, the grenade indicator, the yellow "+100" kill feedback
@@ -135,16 +139,21 @@ and bonus splashes, MW2's blood as your health drops, and MW2's score bar with y
 
 **Killstreaks.** Kill hostile people in a row (police, military, anyone fighting you; civilians neither count
 nor reset the streak) and MW2's killstreaks come in with MW2's splash and announcer. Press 4 (D-pad right) to call
-in the top one. All ten are in play by default, one per kill count in one life:
+in the top one. All fifteen are in play by default, one per kill count in one life:
 
 | Kills | Reward |
 |---|---|
 | 3 | **UAV**: hostile people on the radar for 30 s |
+| 4 | **Counter-UAV**: the police lose track of you, again and again for 30 s (GTA's hostiles have no radar to jam) |
 | 6 | **Care Package**: a crate dropped on a flare where you aim; hold E at it for a killstreak or ammo |
 | 9 | **Predator Missile**: ride the missile down in MW2's thermal view |
 | 12 | **Sentry Gun**: fires at hostiles for 90 s |
 | 15 | **Precision Airstrike**: pick the target from above; two of GTA's B-11 Strikeforce jets carpet it |
+| 17 | **Harrier Strike**: pick the target from above; two jets bomb it, then GTA's Hydra hovers over it for 45 s, firing at hostiles |
 | 18 | **Attack Helicopter**: GTA's Hunter circles you for 60 s, firing at hostiles |
+| 19 | **Emergency Airdrop**: a cargo plane drops four crates where you aim |
+| 20 | **Pave Low**: GTA's Valkyrie circles you for 60 s, a minigun in each door |
+| 21 | **Stealth Bomber**: pick the target from above; GTA's Volatol bombs a long line across it |
 | 22 | **AC-130**: 40 s on the gunship's guns, with MW2's HUD, from GTA's Titan 250 D circling above you |
 | 26 | **Chopper Gunner**: 40 s on the helicopter's turret, with MW2's HUD, from GTA's Hunter circling low |
 | 30 | **EMP**: the city's lights out, engines dead and aircraft down near you for 60 s |
@@ -178,10 +187,10 @@ switch and six sections (right / A / Enter opens one, B / Backspace goes back):
 | Section | Settings |
 |---|---|
 | Weapons | weapon sets, random guns, Stinger / Javelin missiles, spare ammo, grenades carried, Scavenger, number keys, recoil, damage, tracers, shots (below), weapon volume (your guns, attachments, grenades and perks are on the Create a Class screen: B or Back + X) |
-| Movement | reload while sprinting, MW2 movement, mouse sensitivity, invert look, field of view, gun height and distance, third person, sprint speed and time, jump height, MW2's jump slowdown, fall damage, smooth collision, quick jump, forced first person |
+| Movement | reload while sprinting, MW2 movement, mouse sensitivity, invert look, field of view, gun height and distance, third person, killcam, death animation, sprint speed and time, jump height, MW2's jump slowdown, fall damage, smooth collision, quick jump, forced first person |
 | Parkour | slide (speed, length), dive, auto vault (from what height), mantle speed, high climb (up to what height), movement sounds |
 | HUD | MW2's HUD, stamina bar, crosshair, hitmarker, hit sounds, gun lighting, gun over radar, minimap follows view, body animation, debug overlay |
-| Killstreaks | killstreaks on / off, all ten or three picks, the three rewards, each one's own kill count |
+| Killstreaks | killstreaks on / off, all fifteen or three picks, the three rewards, each one's own kill count |
 | Game | regenerating health, starting with CODV on, missions, police Juggernauts |
 
 Pausing, a cutscene or the menu keep the rounds you carry; a new life starts with full ammo.

@@ -23,6 +23,8 @@ struct View {
     float roll;     // prone: degrees his left side rises with the ground
 };
 bool Tick(RuntimeBridge& runtime, const View* view, util::LogFn log);
+// The killcam's: him as he was `msAgo` (cv_mw2_soldier_replay), placed the same way. Returns true when he is shown.
+bool Replay(RuntimeBridge& runtime, const View& view, unsigned msAgo);
 
 // Wanted for a while and not shown: the ped should show instead (Driver::SetWorldBody).
 bool Failing();

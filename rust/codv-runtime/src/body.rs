@@ -8,7 +8,7 @@ use codv_core::json::{self, Value};
 use codv_engine::Mw2Player;
 use codv_engine::arms::GunFrame;
 use codv_engine::body::retarget::{GtaBone, Retarget};
-use codv_engine::body::{Body, GunAnim, Sources, event};
+use codv_engine::body::{Body, Death, GunAnim, Sources, event};
 use glam::{Quat, Vec3};
 use std::path::Path;
 use std::sync::Arc;
@@ -172,6 +172,24 @@ impl Character {
     /// space; None before the first tick.
     pub fn pose_on(&self, player: &Mw2Player, dobj: &xmodel_runtime::DObj) -> Option<Vec<glam::Mat4>> {
         self.body.as_ref().map(|b| b.pose_on(player, dobj))
+    }
+
+    /// The player dies with `gun` in hand: MW2's death animation from here on (`tick_dead`).
+    pub fn die(&mut self, player: &mut Mw2Player, gun: Option<GunAnim>, death: Death, log: &dyn Fn(&str)) {
+        let src = Arc::clone(&self.src);
+        self.body.get_or_insert_with(|| Body::new(src)).die(player, gun, death);
+        let _ = self.tick_dead(player, 0.0);
+        log(&format!("mw2: death animation {} ({death:?})", self.playing().0));
+    }
+
+    /// The death animation goes on.
+    pub fn tick_dead(&mut self, player: &Mw2Player, dt: f32) -> Result<(), String> {
+        self.body.as_mut().map_or(Ok(()), |b| b.advance(player, dt))
+    }
+
+    /// The dead player's pose on `dobj` (as `pose_on`).
+    pub fn pose_dead_on(&self, dobj: &xmodel_runtime::DObj) -> Option<Vec<glam::Mat4>> {
+        self.body.as_ref().map(|b| b.pose_dead_on(dobj))
     }
 
     pub fn pose(&self) -> &[[f32; 16]] {

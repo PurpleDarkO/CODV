@@ -20,6 +20,7 @@ mod killstreaks;
 mod movers;
 mod mw2;
 mod mw2hud;
+mod replay;
 mod viewbob;
 mod viewmodel;
 
@@ -217,6 +218,9 @@ pub const CV_OPT_SET_EDIT: u32 = 76;
 /// The class menu's apply-now: the gun it edits for slot `value` (0 primary, 1 secondary, 2 key 3, 3 key 5)
 /// raised at once. ABI 10 addition.
 pub const CV_OPT_APPLY_NOW: u32 = 77;
+/// The player's own kill count for the five rewards added in 0.9.0 (CV_KS_COUNTER_UAV .. CV_KS_STEALTH_BOMBER):
+/// option CV_OPT_KS_KILLS_MORE + (id - 11), as CV_OPT_KS_KILLS_FIRST's. ABI 10 addition.
+pub const CV_OPT_KS_KILLS_MORE: u32 = 78;
 // The killstreak kill counts take CV_OPT_KS_KILLS_FIRST .. + 10: no other option may fall in there (it would
 // be read as a kill count and never reach its own handler).
 const _: () = {
@@ -229,6 +233,7 @@ const _: () = {
         CV_OPT_PLAYER_HURT,
         CV_OPT_SET_EDIT,
         CV_OPT_APPLY_NOW,
+        CV_OPT_KS_KILLS_MORE,
     ];
     let mut i = 0;
     while i < ids.len() {
@@ -451,6 +456,12 @@ struct Inner {
     final_stand: bool,
     /// MW2's soldier drawn in the player's place in third person (cv_mw2_world_soldier).
     world_soldier: bool,
+    /// He is posed and kept every step for the killcam, shown or not (cv_mw2_soldier_record).
+    record_soldier: bool,
+    /// The player died (cv_mw2_soldier_death): MW2's death animation plays on him; `fallen` is the player once
+    /// the host has taken it away (the killcam's HUD still reads it).
+    dying: bool,
+    fallen: Option<mw2::Mw2State>,
     /// MW2's first-person view bob and landing dip (viewbob.rs).
     view_bob: viewbob::ViewBob,
     /// MW2's soldier's faction (CV_OPT_SOLDIER_FACTION) and the class's primary and secondary as the options
@@ -686,6 +697,9 @@ pub unsafe extern "C" fn cv_create(info: *const CvCreateInfo) -> *mut c_void {
                 last_stand: false,
                 final_stand: false,
                 world_soldier: false,
+                record_soldier: false,
+                dying: false,
+                fallen: None,
                 view_bob: viewbob::ViewBob::default(),
                 faction: 0,
                 class_guns: Default::default(),
@@ -999,7 +1013,7 @@ pub unsafe extern "C" fn cv_set_option(rt: *mut c_void, id: u32, value: f32) -> 
             CV_OPT_KS_ALL => {
                 let all = value != 0.0;
                 if inner.streaks.all != all {
-                    (rt.log)(if all { "killstreak: all ten in play" } else { "killstreak: the three picks only" });
+                    (rt.log)(if all { "killstreak: all fifteen in play" } else { "killstreak: the three picks only" });
                 }
                 inner.streaks.all = all;
             }
@@ -1149,12 +1163,19 @@ pub unsafe extern "C" fn cv_set_option(rt: *mut c_void, id: u32, value: f32) -> 
                 }
             }
             CV_OPT_KS_EMP_KILLS => inner.streaks.emp_kills = (value >= 1.0).then_some(value as i32),
-            id if (CV_OPT_KS_KILLS_FIRST..CV_OPT_KS_KILLS_FIRST + 10).contains(&id) => {
+            id if (CV_OPT_KS_KILLS_FIRST..CV_OPT_KS_KILLS_FIRST + 10).contains(&id)
+                || (CV_OPT_KS_KILLS_MORE..CV_OPT_KS_KILLS_MORE + 5).contains(&id) =>
+            {
                 if !value.is_finite() || !(0.0..100.0).contains(&value) {
                     return 0;
                 }
                 let kills = (value >= 1.0).then_some(value as i32);
-                if !inner.streaks.set_kills(id - CV_OPT_KS_KILLS_FIRST + 1, kills) {
+                let reward = if id >= CV_OPT_KS_KILLS_MORE {
+                    id - CV_OPT_KS_KILLS_MORE + 11
+                } else {
+                    id - CV_OPT_KS_KILLS_FIRST + 1
+                };
+                if !inner.streaks.set_kills(reward, kills) {
                     return 0;
                 }
             }
@@ -1366,6 +1387,8 @@ pub unsafe extern "C" fn cv_mw2_spawn(rt: *mut c_void, spawn: *const CvMoveSpawn
         match mw2::spawn(s) {
             Some(p) => {
                 inner.mw2 = Some(p);
+                inner.dying = false;
+                inner.fallen = None;
                 if let Some(b) = inner.body.as_mut() {
                     b.reset();
                 }
@@ -1387,8 +1410,9 @@ pub unsafe extern "C" fn cv_mw2_despawn(rt: *mut c_void) {
     guard((), || {
         if let Some(rt) = unsafe { runtime(rt) }
             && let Ok(mut inner) = rt.inner.lock()
-            && inner.mw2.take().is_some()
+            && let Some(gone) = inner.mw2.take()
         {
+            inner.fallen = inner.dying.then_some(gone);
             if let Some(vm) = inner.vm.as_mut() {
                 vm.reset();
             }
@@ -1745,7 +1769,8 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
         }
         // MW2's soldier in the player's place (third person): the gun in hand as the class dresses it, posed
         // by this step's character animation.
-        if inner.world_soldier
+        let record = inner.record_soldier && inner.vm.as_ref().is_some_and(|v| v.replay.due(Instant::now()));
+        if (inner.world_soldier || record)
             && let (Some(vm), Some(arms)) = (inner.vm.as_mut(), inner.arms.as_ref())
         {
             let gun = arms.last.as_ref().filter(|f| f.offhand_view.is_none()).and_then(|f| {
@@ -1775,6 +1800,9 @@ pub unsafe extern "C" fn cv_mw2_step(rt: *mut c_void, input: *const CvMoveInput,
             let character = inner.body.as_ref();
             let player = &st.player;
             vm.pose_world(gun.as_deref(), &|d| character.and_then(|c| c.pose_on(player, d)), &**rt.log);
+            if record {
+                vm.record_world();
+            }
         }
         1
     })
@@ -1796,6 +1824,23 @@ pub struct CvWorldSoldier {
 }
 const _: () = assert!(size_of::<CvWorldSoldier>() == 68);
 
+impl CvWorldSoldier {
+    /// Wanted, with a usable view.
+    fn on_view(&self) -> bool {
+        self.on != 0
+            && self.model_to_view.iter().all(|x| x.is_finite())
+            && self.fov_y.is_finite()
+            && (1.0..170.0).contains(&self.fov_y)
+    }
+
+    fn matrix(&self) -> glam::Mat4 {
+        let r = &self.model_to_view;
+        glam::Mat4::from_cols_array(&[
+            r[0], r[4], r[8], 0.0, r[1], r[5], r[9], 0.0, r[2], r[6], r[10], 0.0, r[3], r[7], r[11], 1.0,
+        ])
+    }
+}
+
 /// The frame is MW2's soldier in the world (cv_mw2_world_soldier): drawn at `ads_zoom_fov`, hidden where GTA's
 /// scene is nearer. ABI 10 addition.
 pub const CV_VM_WORLD: u32 = 8;
@@ -1811,23 +1856,122 @@ pub unsafe extern "C" fn cv_mw2_world_soldier(rt: *const c_void, s: *const CvWor
             return 0;
         }
         let Ok(mut inner) = rt.inner.lock() else { return 0 };
-        let on = s.on != 0
-            && s.model_to_view.iter().all(|x| x.is_finite())
-            && s.fov_y.is_finite()
-            && (1.0..170.0).contains(&s.fov_y);
+        let on = s.on_view();
         inner.world_soldier = on;
+        let keep = inner.record_soldier;
         let Some(vm) = inner.vm.as_mut() else { return 0 };
         if !on {
             vm.place_world(None);
-            vm.pose_world(None, &|_| None, &|_| {});
+            // Kept built while his last seconds are recorded.
+            if !keep {
+                vm.pose_world(None, &|_| None, &|_| {});
+            }
             return 0;
         }
-        let r = &s.model_to_view;
-        let m = glam::Mat4::from_cols_array(&[
-            r[0], r[4], r[8], 0.0, r[1], r[5], r[9], 0.0, r[2], r[6], r[10], 0.0, r[3], r[7], r[11], 1.0,
-        ]);
-        vm.place_world(Some((m, s.fov_y)));
+        vm.place_world(Some((s.matrix(), s.fov_y)));
         u32::from(vm.world_frame().is_some())
+    })
+}
+
+/// Records MW2's soldier's last seconds for the killcam (`on` 0: stops and forgets them, with the death). An
+/// addition to ABI 10 (optional export).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_soldier_record(rt: *mut c_void, on: u32) {
+    guard((), || {
+        let Some(rt) = (unsafe { runtime(rt) }) else { return };
+        let Ok(mut inner) = rt.inner.lock() else { return };
+        inner.record_soldier = on != 0;
+        if on == 0 {
+            inner.dying = false;
+            inner.fallen = None;
+            if let Some(vm) = inner.vm.as_mut() {
+                vm.replay.clear();
+            }
+        }
+    })
+}
+
+/// The player's death for MW2's animation script. `begin` 1 on the frame he dies (before cv_mw2_despawn), 0
+/// after; `damage` 0 bullet, 1 light explosion, 2 explosion; `location` 0 torso, 1 head, 2 neck, 3 legs;
+/// `travel`: the way the blow travelled (GTA world XY; zero: unknown); `dt` seconds since the last call.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct CvSoldierDeath {
+    pub size: u32,
+    pub begin: u32,
+    pub damage: u32,
+    pub location: u32,
+    pub travel: [f32; 2],
+    pub dt: f32,
+    pub reserved: u32,
+}
+const _: () = assert!(size_of::<CvSoldierDeath>() == 32);
+
+/// MW2's death animation on its soldier, every frame from the player's death on; he is recorded with it
+/// (cv_mw2_soldier_replay shows him). Returns 0 when there is no soldier to play it (not recorded, no import).
+/// An addition to ABI 10 (optional export).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_soldier_death(rt: *mut c_void, death: *const CvSoldierDeath) -> u32 {
+    guard(0, || {
+        let (Some(rt), Some(d)) = (unsafe { runtime(rt) }, unsafe { death.as_ref() }) else { return 0 };
+        if (d.size as usize) < size_of::<CvSoldierDeath>() || !d.dt.is_finite() {
+            return 0;
+        }
+        let Ok(mut lock) = rt.inner.lock() else { return 0 };
+        let inner = &mut *lock;
+        if !inner.record_soldier || (d.begin == 0 && !inner.dying) {
+            return 0;
+        }
+        let Some(character) = inner.body.as_mut() else { return 0 };
+        if d.begin != 0 {
+            let Some(st) = inner.mw2.as_mut() else { return 0 };
+            let gun =
+                inner.arms.as_ref().and_then(|a| a.last.as_ref().and_then(|f| a.arsenal.gun(f.weapon))).map(|g| {
+                    codv_engine::body::GunAnim {
+                        player_anim_type: g.facts.player_anim_type,
+                        weap_class: g.facts.weap_class,
+                    }
+                });
+            let yaw = st.player.ps.viewangles[1].to_radians();
+            let travel = if d.travel.iter().all(|x| x.is_finite()) { d.travel } else { [0.0; 2] };
+            let cause = codv_engine::body::Death {
+                damage: d.damage.min(2) as u8,
+                location: d.location.min(3) as u8,
+                direction: codv_engine::body::Death::side([yaw.cos(), yaw.sin()], travel),
+            };
+            character.die(&mut st.player, gun, cause, &**rt.log);
+            inner.dying = true;
+        } else {
+            let Some(st) = inner.mw2.as_ref().or(inner.fallen.as_ref()) else { return 0 };
+            if let Err(e) = character.tick_dead(&st.player, d.dt.clamp(0.0, 0.25)) {
+                (rt.log)(&format!("mw2: death animation: {e}"));
+                inner.dying = false;
+                return 0;
+            }
+        }
+        let character = &*character;
+        inner.vm.as_mut().map_or(0, |vm| u32::from(vm.pose_fallen(&|o| character.pose_dead_on(o))))
+    })
+}
+
+/// MW2's soldier as he was `ms_ago`, placed as cv_mw2_world_soldier places him (`s.on` 0: put away). Returns 1
+/// when he is shown; cv_vm_frame then gives him. An addition to ABI 10 (optional export).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cv_mw2_soldier_replay(rt: *mut c_void, ms_ago: u32, s: *const CvWorldSoldier) -> u32 {
+    guard(0, || {
+        let (Some(rt), Some(s)) = (unsafe { runtime(rt) }, unsafe { s.as_ref() }) else { return 0 };
+        if (s.size as usize) < size_of::<CvWorldSoldier>() {
+            return 0;
+        }
+        let Ok(mut inner) = rt.inner.lock() else { return 0 };
+        inner.world_soldier = false;
+        let Some(vm) = inner.vm.as_mut() else { return 0 };
+        let ago = Duration::from_millis(u64::from(ms_ago.min(60_000)));
+        if !s.on_view() || !vm.place_replay(ago, s.matrix(), s.fov_y) {
+            vm.place_world(None);
+            return 0;
+        }
+        1
     })
 }
 
@@ -1889,7 +2033,8 @@ pub const CV_VM_DRAW_BLEND: u32 = 2;
 /// A sight's reticle (the red dot's dot, the holographic's ring, the ACOG's chevron): drawn as light, unlit and
 /// added to what is behind, as MW2 draws them.
 pub const CV_VM_DRAW_EMISSIVE: u32 = 8;
-/// A reticle whose image is a grey mask (the red dot's and the holographic's): MW2 tints it red as it draws it.
+/// A reflex sight's reticle (the red dots' and the holographic's), drawn by MW2's reflexsight shader: its grey image
+/// at a fixed angle ahead of the sight, `cv_vm_mesh_details`' scale its size, its map there the lens mask.
 pub const CV_VM_DRAW_TINT_RED: u32 = 16;
 /// The heartbeat sensor's screen (mtl_motion_tracker_screen): the host draws the sensor's display on it.
 pub const CV_VM_DRAW_TRACKER: u32 = 32;
@@ -1908,6 +2053,22 @@ fn reticle_material(name: &str) -> bool {
 fn red_reticle(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     (n.contains("red_dot") && !n.contains("sight")) || n.contains("red_cross")
+}
+
+/// A reflex reticle's scale (its material's detailScale: the image spans 1 / scale radians). Imports from before
+/// 0.9.0 lack it: MW2's own values, by material.
+fn reflex_scale(name: &str, imported: [f32; 2]) -> [f32; 2] {
+    if imported.iter().all(|x| x.is_finite() && *x > 0.0) {
+        return imported;
+    }
+    let n = name.to_ascii_lowercase();
+    if n.contains("red_dot3") {
+        [40.0; 2]
+    } else if n.contains("red_dot2") {
+        [25.0; 2]
+    } else {
+        [20.0; 2]
+    }
 }
 
 /// Whether a view model material is the heartbeat sensor's screen (MW2 draws its display there).
@@ -1950,7 +2111,7 @@ pub unsafe extern "C" fn cv_vm_frame(rt: *const c_void, out: *mut CvVmFrame, bon
         let size = out.size;
         *out = CvVmFrame { size, ..Default::default() };
         let Ok(inner) = rt.inner.lock() else { return 0 };
-        if inner.mw2.is_none() {
+        if inner.mw2.is_none() && inner.fallen.is_none() {
             return 0;
         }
         // The Create-a-Class soldier, while the screen shows him.
@@ -1961,7 +2122,7 @@ pub unsafe extern "C" fn cv_vm_frame(rt: *const c_void, out: *mut CvVmFrame, bon
         let frame = match soldier {
             Some((id, list, fov)) => Some((id, list, 0.0, fov)),
             // Final Stand: down with no gun in hand.
-            None if inner.final_stand => None,
+            None if inner.final_stand || inner.dying => None,
             None => inner.vm.as_ref().and_then(|v| v.frame()),
         };
         let Some((mesh_id, list, ads, fov)) = frame else { return 0 };
@@ -2254,7 +2415,8 @@ pub unsafe extern "C" fn cv_vm_mesh_details(
         let ds = unsafe { std::slice::from_raw_parts_mut(out, mesh.draws.len()) };
         for (d, s) in ds.iter_mut().zip(&mesh.draws) {
             let m = &s.material;
-            *d = CvVmDetail { detail_map: [0; 64], scale: m.detail_scale, reserved: [0; 2] };
+            let scale = if red_reticle(&m.name) { reflex_scale(&m.name, m.detail_scale) } else { m.detail_scale };
+            *d = CvVmDetail { detail_map: [0; 64], scale, reserved: [0; 2] };
             if !m.detail_map.starts_with('$') && m.detail_scale.iter().all(|x| x.is_finite() && *x > 0.0) {
                 copy_str(&mut d.detail_map, &codv_mw2data::vm::file_stem(&m.detail_map.to_ascii_lowercase()));
             }
@@ -2885,7 +3047,9 @@ pub unsafe extern "C" fn cv_mw2_hud_draw(
         }
         let Ok(mut lock) = rt.inner.lock() else { return 0 };
         let inner = &mut *lock;
-        let (Some(st), Some(arms), Some(h)) = (inner.mw2.as_ref(), inner.arms.as_ref(), inner.mw2hud.as_mut()) else {
+        // The killcam's HUD: the player is gone, what it last was still draws it.
+        let st = inner.mw2.as_ref().or(inner.fallen.as_ref());
+        let (Some(st), Some(arms), Some(h)) = (st, inner.arms.as_ref(), inner.mw2hud.as_mut()) else {
             return 0;
         };
         h.hits(arms.hits, arms.kills);
@@ -3271,6 +3435,8 @@ pub const CV_VIEW_PREDATOR: u32 = 1;
 pub const CV_VIEW_AC130: u32 = 2;
 pub const CV_VIEW_CHOPPER: u32 = 3;
 pub const CV_VIEW_TARGET_MAP: u32 = 4;
+/// The killcam (`seconds_left`: its timer, `hint`: MW2's skip message). ABI 10 addition.
+pub const CV_VIEW_KILLCAM: u32 = 5;
 /// CvStreakView flags: the AC-130's gun reloads; the Predator's static after the hit; a nuke is inbound.
 pub const CV_VIEW_RELOADING: u32 = 1;
 pub const CV_VIEW_STATIC: u32 = 2;
@@ -3335,6 +3501,7 @@ pub unsafe extern "C" fn cv_killstreak_view(rt: *mut c_void, view: *const CvStre
                 CV_VIEW_AC130 => mw2hud::ViewKind::Ac130,
                 CV_VIEW_CHOPPER => mw2hud::ViewKind::Chopper,
                 CV_VIEW_TARGET_MAP => mw2hud::ViewKind::TargetMap,
+                CV_VIEW_KILLCAM => mw2hud::ViewKind::Killcam,
                 _ => mw2hud::ViewKind::None,
             },
             weapon: v.weapon.min(2),
@@ -4212,6 +4379,11 @@ mod tests {
         assert!(!super::reticle_material("mc/mtl_weapon_reflex_lens"));
         assert!(!super::reticle_material("mc/mtl_weapon_eotech_2_lense"));
         assert!(super::red_reticle("mc/mtl_weapon_red_cross_small"));
+        // Their size: the import's, else MW2's own for each.
+        assert_eq!(super::reflex_scale("mc/mtl_weapon_red_dot3", [0.0; 2]), [40.0; 2]);
+        assert_eq!(super::reflex_scale("mc/mtl_weapon_red_dot2", [0.0; 2]), [25.0; 2]);
+        assert_eq!(super::reflex_scale("mc/mtl_weapon_red_cross_small", [0.0; 2]), [20.0; 2]);
+        assert_eq!(super::reflex_scale("mc/mtl_weapon_red_cross_small", [12.0, 13.0]), [12.0, 13.0]);
         assert!(super::red_reticle("mc/mtl_weapon_red_dot3"));
         assert!(!super::red_reticle("mc/mtl_weapon_acog_2_reticle"));
         assert!(!super::red_reticle("mc/mtl_weapon_red_dot_sight"));
@@ -4946,6 +5118,24 @@ mod tests {
             cv_status_text(rt, status.as_mut_ptr(), 512);
             let status = CStr::from_ptr(status.as_ptr()).to_string_lossy().into_owned();
             assert!(status.contains("body: pb_"), "{status}");
+            // The killcam's exports without a soldier import: refused, and the player's removal is unharmed.
+            cv_mw2_soldier_record(rt, 1);
+            assert_eq!(cv_mw2_step(rt, &mv, &mut mo), 1);
+            let mut death =
+                CvSoldierDeath { size: size_of::<CvSoldierDeath>() as u32, begin: 1, dt: 0.016, ..Default::default() };
+            assert_eq!(cv_mw2_soldier_death(rt, &death), 0, "no soldier");
+            cv_mw2_despawn(rt);
+            death.begin = 0;
+            assert_eq!(cv_mw2_soldier_death(rt, &death), 0);
+            let place = CvWorldSoldier {
+                size: size_of::<CvWorldSoldier>() as u32,
+                on: 1,
+                model_to_view: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 100.0],
+                fov_y: 50.0,
+                reserved: [0; 2],
+            };
+            assert_eq!(cv_mw2_soldier_replay(rt, 500, &place), 0);
+            cv_mw2_soldier_record(rt, 0);
             cv_destroy(rt);
         }
         let _ = std::fs::remove_dir_all(root);
@@ -5011,12 +5201,14 @@ mod tests {
             assert_eq!(cv_set_option(rt, CV_OPT_KS_EMP_KILLS, 4.0), 1);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_SLOT2, 0.0), 1);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_SLOT3, 4.0), 1);
-            assert_eq!(cv_set_option(rt, CV_OPT_KS_SLOT3, 11.0), 0, "no such reward");
+            assert_eq!(cv_set_option(rt, CV_OPT_KS_SLOT3, 16.0), 0, "no such reward");
             // The player's own kill counts: one per reward, 0 back to the table's.
             assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST + 9, 12.0), 1);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST + 9, 0.0), 1);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST, -1.0), 0);
             assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_FIRST + 10, 5.0), 0, "past the last reward");
+            assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_MORE + 4, 7.0), 1, "the Stealth Bomber's");
+            assert_eq!(cv_set_option(rt, CV_OPT_KS_KILLS_MORE + 5, 7.0), 0, "past the fifteenth");
             // MW2's perks, one per tier.
             assert_eq!(cv_set_option(rt, CV_OPT_PERK1, 2.0), 1);
             assert_eq!(cv_set_option(rt, CV_OPT_PERK2, 1.0), 1);

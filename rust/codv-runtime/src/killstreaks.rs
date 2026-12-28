@@ -9,7 +9,7 @@
 //! EMP's kill count can be lowered for testing.
 
 /// The rewards by their ABI id (CV_KS_*): MW2's killstreakTable references.
-pub const REWARDS: [(u32, &str); 10] = [
+pub const REWARDS: [(u32, &str); 15] = [
     (1, "uav"),
     (2, "predator_missile"),
     (3, "helicopter"),
@@ -20,11 +20,31 @@ pub const REWARDS: [(u32, &str); 10] = [
     (8, "ac130"),
     (9, "helicopter_minigun"),
     (10, "nuke"),
+    (11, "counter_uav"),
+    (12, "harrier_airstrike"),
+    (13, "airdrop_mega"),
+    (14, "helicopter_flares"),
+    (15, "stealth_airstrike"),
 ];
 
-/// The rewards CODV can call in (F5c stages 1 to 4: all ten).
-pub const IMPLEMENTED: [u32; 10] =
-    [UAV, PREDATOR, HELICOPTER, EMP, CARE_PACKAGE, SENTRY, AIRSTRIKE, AC130, CHOPPER_GUNNER, NUKE];
+/// The rewards CODV can call in: all fifteen of MW2's.
+pub const IMPLEMENTED: [u32; 15] = [
+    UAV,
+    COUNTER_UAV,
+    CARE_PACKAGE,
+    PREDATOR,
+    SENTRY,
+    AIRSTRIKE,
+    HARRIER,
+    HELICOPTER,
+    EMERGENCY_AIRDROP,
+    PAVE_LOW,
+    STEALTH_BOMBER,
+    CHOPPER_GUNNER,
+    AC130,
+    EMP,
+    NUKE,
+];
 pub const UAV: u32 = 1;
 pub const PREDATOR: u32 = 2;
 pub const HELICOPTER: u32 = 3;
@@ -35,6 +55,11 @@ pub const AIRSTRIKE: u32 = 7;
 pub const AC130: u32 = 8;
 pub const CHOPPER_GUNNER: u32 = 9;
 pub const NUKE: u32 = 10;
+pub const COUNTER_UAV: u32 = 11;
+pub const HARRIER: u32 = 12;
+pub const EMERGENCY_AIRDROP: u32 = 13;
+pub const PAVE_LOW: u32 = 14;
+pub const STEALTH_BOMBER: u32 = 15;
 
 pub fn name_of(id: u32) -> Option<&'static str> {
     REWARDS.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
@@ -45,18 +70,39 @@ pub fn id_of(name: &str) -> Option<u32> {
 }
 
 /// MW2's kill counts (mp/killstreakTable.csv) when the import has none.
-const DEFAULT_KILLS: [(u32, i32); 10] =
-    [(1, 3), (2, 5), (3, 7), (4, 15), (5, 4), (6, 5), (7, 6), (8, 11), (9, 11), (10, 25)];
+const DEFAULT_KILLS: [(u32, i32); 15] = [
+    (1, 3),
+    (2, 5),
+    (3, 7),
+    (4, 15),
+    (5, 4),
+    (6, 5),
+    (7, 6),
+    (8, 11),
+    (9, 11),
+    (10, 25),
+    (11, 4),
+    (12, 7),
+    (13, 8),
+    (14, 9),
+    (15, 9),
+];
 
 /// CODV's spaced kill counts (CV_OPT_KS_SPACED), MW2's order kept, every reward on its own kill,
-/// the gaps widening up to the Tactical Nuke at 35.
-pub const SPACED_KILLS: [(u32, i32); 10] = [
+/// the gaps widening up to the Tactical Nuke at 35 (the five added in 0.9.0 fill the gaps; the ten before
+/// keep their counts).
+pub const SPACED_KILLS: [(u32, i32); 15] = [
     (UAV, 3),
+    (COUNTER_UAV, 4),
     (CARE_PACKAGE, 6),
     (PREDATOR, 9),
     (SENTRY, 12),
     (AIRSTRIKE, 15),
+    (HARRIER, 17),
     (HELICOPTER, 18),
+    (EMERGENCY_AIRDROP, 19),
+    (PAVE_LOW, 20),
+    (STEALTH_BOMBER, 21),
     (AC130, 22),
     (CHOPPER_GUNNER, 26),
     (EMP, 30),
@@ -78,7 +124,7 @@ pub struct Streaks {
     pub emp_kills: Option<i32>,
     /// The player's own kill count per reward id (CV_OPT_KS_KILLS_FIRST..), None: the table's. Over every
     /// other count (spaced or MW2's).
-    custom: [Option<i32>; 11],
+    custom: [Option<i32>; 16],
     /// MW2's Hardline (CV_OPT_PERK2): every reward one kill sooner (_class.gsc setKillstreaks), never under one.
     pub hardline: bool,
     pub streak: i32,
@@ -103,7 +149,7 @@ impl Streaks {
             all: false,
             spaced: false,
             emp_kills: None,
-            custom: [None; 11],
+            custom: [None; 16],
             hardline: false,
             streak: 0,
             held: Vec::new(),
@@ -311,7 +357,8 @@ mod tests {
     #[test]
     fn only_implemented_rewards_can_be_picked() {
         let mut s = Streaks::new(&[]);
-        assert!(!s.set_slot(1, 11));
+        assert!(!s.set_slot(1, 16));
+        assert!(s.set_slot(1, STEALTH_BOMBER));
         assert!(s.set_slot(1, UAV) && s.set_slot(0, 0) && !s.set_slot(3, UAV));
         assert_eq!(s.kills_for(EMP), Some(15));
         assert_eq!(name_of(EMP), Some("emp"));

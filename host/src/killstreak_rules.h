@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace ksrules {
@@ -82,24 +83,35 @@ struct Timer {
 inline constexpr float kUnit = 0.0254f;
 
 // Care package (_airdrop.gsc addCrateType "airdrop"): the odds of what it holds (0 = ammo).
-// MW2's Counter-UAV, Harrier, Pave Low and Stealth Bomber shares are left out (CODV has none).
 struct CrateOdds {
     std::uint32_t reward, weight;
 };
 inline constexpr CrateOdds kCrate[] = {
-    {0, 17}, {CV_KS_UAV, 17}, {CV_KS_SENTRY, 12}, {CV_KS_PREDATOR, 12}, {CV_KS_AIRSTRIKE, 11},
-    {CV_KS_HELICOPTER, 7}, {CV_KS_CHOPPER_GUNNER, 3}, {CV_KS_AC130, 3}, {CV_KS_EMP, 1}, {CV_KS_NUKE, 0},
+    {0, 17},                    {CV_KS_UAV, 17},          {CV_KS_COUNTER_UAV, 15},   {CV_KS_SENTRY, 12},
+    {CV_KS_PREDATOR, 12},       {CV_KS_AIRSTRIKE, 11},    {CV_KS_HARRIER, 7},        {CV_KS_HELICOPTER, 7},
+    {CV_KS_PAVE_LOW, 5},        {CV_KS_STEALTH_BOMBER, 5}, {CV_KS_CHOPPER_GUNNER, 3}, {CV_KS_AC130, 3},
+    {CV_KS_EMP, 1},             {CV_KS_NUKE, 0},
 };
-inline std::uint32_t CrateContent(std::uint32_t roll) {
+// The Emergency Airdrop's crates (addCrateType "airdrop_mega").
+inline constexpr CrateOdds kMegaCrate[] = {
+    {0, 12},                    {CV_KS_UAV, 12},          {CV_KS_COUNTER_UAV, 16},   {CV_KS_SENTRY, 16},
+    {CV_KS_PREDATOR, 14},       {CV_KS_AIRSTRIKE, 10},    {CV_KS_HARRIER, 5},        {CV_KS_HELICOPTER, 5},
+    {CV_KS_PAVE_LOW, 3},        {CV_KS_STEALTH_BOMBER, 3}, {CV_KS_CHOPPER_GUNNER, 2}, {CV_KS_AC130, 2},
+    {CV_KS_EMP, 0},             {CV_KS_NUKE, 0},
+};
+template <std::size_t N>
+inline std::uint32_t Pick(const CrateOdds (&odds)[N], std::uint32_t roll) {
     std::uint32_t total = 0;
-    for (const CrateOdds& c : kCrate) total += c.weight;
+    for (const CrateOdds& c : odds) total += c.weight;
     std::uint32_t v = roll % total;
-    for (const CrateOdds& c : kCrate) {
+    for (const CrateOdds& c : odds) {
         if (v < c.weight) return c.reward;
         v -= c.weight;
     }
     return 0;
 }
+inline std::uint32_t CrateContent(std::uint32_t roll) { return Pick(kCrate, roll); }
+inline std::uint32_t MegaCrateContent(std::uint32_t roll) { return Pick(kMegaCrate, roll); }
 // _airdrop.gsc game["strings"]["<crate>_hint"].
 inline const char* PickupHint(std::uint32_t reward) {
     switch (reward) {
@@ -112,6 +124,10 @@ inline const char* PickupHint(std::uint32_t reward) {
     case CV_KS_AC130: return "MP_AC130_PICKUP";
     case CV_KS_CHOPPER_GUNNER: return "MP_HELICOPTER_MINIGUN_PICKUP";
     case CV_KS_NUKE: return "MP_NUKE_PICKUP";
+    case CV_KS_COUNTER_UAV: return "MP_COUNTER_UAV_PICKUP";
+    case CV_KS_HARRIER: return "MP_HARRIER_AIRSTRIKE_PICKUP";
+    case CV_KS_PAVE_LOW: return "MP_HELICOPTER_FLARES_PICKUP";
+    case CV_KS_STEALTH_BOMBER: return "MP_STEALTH_AIRSTRIKE_PICKUP";
     default: return "MP_AMMO_PICKUP";
     }
 }
@@ -224,6 +240,53 @@ inline constexpr float kHeliRange = 3500.0f;
 inline constexpr std::uint32_t kSentryMs = 90000, kSentryOverheatMs = 8000;
 inline constexpr std::uint32_t kSentryBurstMin = 20, kSentryBurstMax = 120, kSentryPauseMinMs = 150, kSentryPauseMaxMs = 350;
 inline constexpr float kSentryRange = 1800.0f;
+
+// `k60` of the way to a goal each frame at 60 fps, the same speed at any frame rate (`dt` seconds).
+inline float Ease(float k60, float dt) {
+    return 1.0f - std::pow(1.0f - k60, std::clamp(dt, 0.0f, 0.1f) * 60.0f);
+}
+// The smallest turn (degrees, -180..180) from heading `from` to `to`.
+inline float TurnBetween(float from, float to) {
+    const float d = std::fmod(to - from + 540.0f, 360.0f);
+    return (d < 0.0f ? d + 360.0f : d) - 180.0f;
+}
+// `from` turned towards `to` by at most `step` degrees.
+inline float TurnTo(float from, float to, float step) {
+    return from + std::clamp(TurnBetween(from, to), -step, step);
+}
+
+// Harrier Strike (_airstrike.gsc callStrike "harrier", _harrier.gsc): the Precision Airstrike's two jets, then
+// a third that stays: 45 s over the target (harrierTimer), 3000 health, the nearest hostile it sees within 8192
+// units but not under 768 (isTarget), harrier_20mm_mp bursts of 25 rounds 0.1 s apart and 1 s between bursts
+// (fireOnTarget), and 6 FFAR rockets (harrier.missiles), never at a target closer than 512.
+inline constexpr std::uint32_t kHarrierMs = 45000, kHarrierShotMs = 100, kHarrierBurstPauseMs = 1000;
+inline constexpr int kHarrierBurst = 25, kHarrierRockets = 6;
+inline constexpr float kHarrierRange = 8192.0f, kHarrierMinRange = 768.0f, kHarrierRocketMin = 512.0f;
+inline constexpr std::uint32_t kHarrierRocketMs = 5000; // CODV: a rocket at most every 5 s (heli_missile_rof)
+inline constexpr float kHarrierYawSpeed = 45.0f, kHarrierTolerance = 10.0f; // setYawSpeed; isReadyToFire
+inline constexpr float kHarrierHover = 40.0f;           // CODV: metres over the ground (MW2's 850 units are map-relative)
+
+// Stealth Bomber (_airstrike.gsc callStrike "stealth", doBomberStrike): a B-2 from 12000 units before the target
+// to 48000 past it at 2000 units/s; within 4500 units of the target a bomb every 0.1 s somewhere within 512 units
+// of under it (callStrike_bomb), each losRadiusDamage 896 units, 300..50.
+inline constexpr float kStealthBack = 12000.0f, kStealthAhead = 48000.0f, kStealthSpeed = 2000.0f;
+inline constexpr float kStealthBombRange = 4500.0f, kStealthScatter = 512.0f, kStealthRadius = 896.0f;
+inline constexpr std::uint32_t kStealthBombMs = 100;
+
+// Pave Low (_helicopter.gsc "flares"): 60 s, twice the Attack Helicopter's health, two door miniguns
+// (makeGunShip, pavelow_minigun_mp) firing bursts of 40..80 rounds 0.1 s apart with 1..2 s pauses
+// (sentry_burstFireStart), and flares against the first missile locked on it (heli_flares_monitor).
+inline constexpr std::uint32_t kPaveLowMs = 60000, kPaveLowShotMs = 100, kPaveLowPauseMinMs = 1000, kPaveLowPauseMaxMs = 2000;
+inline constexpr std::uint32_t kPaveLowBurstMin = 40, kPaveLowBurstMax = 80;
+
+// Emergency Airdrop (_airdrop.gsc doC130FlyBy): a C-130 at 2000 units/s drops four crates 0.1 s apart over the
+// marker, each from addCrateType "airdrop_mega".
+inline constexpr int kMegaCrates = 4;
+inline constexpr std::uint32_t kMegaCrateGapMs = 100;
+
+// Counter-UAV (_uav.gsc launchUAV isCounter): 30 s (radarViewTime) of the enemy's radar jammed.
+inline constexpr std::uint32_t kCounterUavMs = 30000;
+inline constexpr std::uint32_t kCounterUavJamMs = 5000; // CODV: the police lose track again every 5 s
 
 // Precision Airstrike (_airstrike.gsc): two jets 1.5..2.5 s apart, each bomb a fan of 12 blasts
 // (losRadiusDamage 512 units) 0.05 s apart.

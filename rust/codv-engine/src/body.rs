@@ -18,10 +18,11 @@
 use crate::player::Mw2Player;
 use crate::viewmodel::{clip, pose_src};
 use anim_iw4::{
-    ANIM_COND_AKIMBO, ANIM_COND_FASTMANTLE, ANIM_COND_FIRING, ANIM_COND_MOUNTED, ANIM_COND_MOVETYPE, ANIM_COND_PERK,
-    ANIM_COND_PLAYERANIMTYPE, ANIM_COND_PLAYERANIMTYPEPRIMARY, ANIM_COND_RIOTSHIELDNEXT, ANIM_COND_STRAFING,
-    ANIM_COND_WEAPON_POSITION, ANIM_COND_WEAPONCLASS, ANIM_ET_DEATH, PLAYER_ANIM_INDEX_MASK, PlayerAnimValue,
-    anim_weapon_position_from_pm_flags, random,
+    ANIM_COND_AKIMBO, ANIM_COND_DAMAGETYPE, ANIM_COND_FASTMANTLE, ANIM_COND_FIRING, ANIM_COND_HITDIRECTION,
+    ANIM_COND_HITLOCATION, ANIM_COND_MOUNTED, ANIM_COND_MOVETYPE, ANIM_COND_PERK, ANIM_COND_PLAYERANIMTYPE,
+    ANIM_COND_PLAYERANIMTYPEPRIMARY, ANIM_COND_RIOTSHIELDNEXT, ANIM_COND_STRAFING, ANIM_COND_WEAPON_POSITION,
+    ANIM_COND_WEAPONCLASS, ANIM_ET_DEATH, PLAYER_ANIM_INDEX_MASK, PlayerAnimValue, anim_weapon_position_from_pm_flags,
+    random,
 };
 use codv_mw2data::playeranim::{self, CompiledAnimTreeDefinition, ParsedAnimItem, ParsedPlayerAnimScript};
 use codv_mw2data::vm;
@@ -56,6 +57,28 @@ pub mod event {
 pub struct GunAnim {
     pub player_anim_type: i32,
     pub weap_class: i32,
+}
+
+/// How the player died, as the script's DEATH event tells its animations apart (anim_iw4's name tables).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Death {
+    /// 0 bullet, 1 a light explosion, 2 an explosion.
+    pub damage: u8,
+    /// 0 torso, 1 head, 2 neck, 3 legs.
+    pub location: u8,
+    /// Where it came from: 0 the front, 1 the left, 2 the right, 3 the back.
+    pub direction: u8,
+}
+
+impl Death {
+    /// The side a blow travelling along `travel` (world XY) hits a player facing `forward` on.
+    pub fn side(forward: [f32; 2], travel: [f32; 2]) -> u8 {
+        let unit = |v: [f32; 2]| {
+            let len = v[0].hypot(v[1]);
+            if len > 1e-4 { [v[0] / len, v[1] / len] } else { [0.0, 0.0] }
+        };
+        if unit(travel) == [0.0, 0.0] { 0 } else { anim_iw4::anim_script_hit_direction(unit(forward), unit(travel)) }
+    }
 }
 
 // ---- sources ---------------------------------------------------------------
@@ -285,6 +308,8 @@ pub struct Body {
     time_ms: i32,
     /// The legs' yaw off the view (degrees, left positive) and the view's yaw last tick (legs.rs).
     leg_yaw: crate::legs::Legs,
+    /// Dead: a death animation plays at its own rate, whatever the player's speed was.
+    dead: bool,
     /// The first failure, kept for the log (the body then holds its last pose).
     pub error: Option<String>,
 }
@@ -306,6 +331,7 @@ impl Body {
             seed: 0x1234_5678,
             time_ms: 0,
             leg_yaw: crate::legs::Legs::default(),
+            dead: false,
             error: None,
         }
     }
@@ -353,6 +379,39 @@ impl Body {
         let cmd = &item.commands[pick];
         let duration = self.duration(cmd.anim_index);
         execute(ps, cmd.body_part, cmd.anim_index, duration, true, false, force);
+    }
+
+    /// The player dies: the script's DEATH event picks the animation from how he moved and what hit him
+    /// (BG_AnimScriptEvent); `advance` then plays it and nothing else replaces it.
+    pub fn die(&mut self, player: &mut Mw2Player, gun: Option<GunAnim>, death: Death) {
+        let movetype = self.last_movetype.unwrap_or(anim_iw4::ANIM_MT_IDLE);
+        let mut c = conditions(&player.ps, gun, Some(movetype), self.last_strafing, player.anim.buttons);
+        for (cond, v) in [
+            (ANIM_COND_DAMAGETYPE, death.damage),
+            (ANIM_COND_HITLOCATION, death.location),
+            (ANIM_COND_HITDIRECTION, death.direction),
+        ] {
+            c.set_value(cond, u32::from(v));
+        }
+        self.dead = true;
+        let script = Arc::clone(&self.src.script);
+        let Some(item) = script.event(ANIM_ET_DEATH).and_then(|items| matching(items, &c)) else { return };
+        // An animation the import lacks is passed over for one it has.
+        let known: Vec<_> = item.commands.iter().filter(|c| self.src.anims.contains_key(&c.anim_index)).collect();
+        if known.is_empty() {
+            return;
+        }
+        let cmd = known[(random(&mut self.seed) as usize) % known.len()];
+        let duration = self.duration(cmd.anim_index);
+        execute(&mut player.ps, cmd.body_part, cmd.anim_index, duration, true, false, true);
+    }
+
+    /// The dead player's pose on `dobj`: the animation alone, without the living player's controller (the torso
+    /// no longer follows the view).
+    pub fn pose_dead_on(&self, dobj: &DObj) -> Vec<Mat4> {
+        let request = self.runtime.clone().map(DObjPoseRequest::with_tree).unwrap_or_else(DObjPoseRequest::bind_pose);
+        xmodel_runtime::pose_dobj_with_controller(dobj, &request, Mat4::IDENTITY, |_, _, _| {})
+            .unwrap_or_else(|_| dobj.compose(&dobj.bind_locals(), Mat4::IDENTITY))
     }
 
     /// After pmove (sim::step): the stance, jump and landing events, then the
@@ -482,7 +541,7 @@ impl Body {
             };
             let script = &self.src.script;
             let (lp, tp) = (script.animation_properties(legs_index), script.animation_properties(torso_index));
-            self.legs_rate.move_speed = if lp.stationary { 0.0 } else { clip.move_speed() };
+            self.legs_rate.move_speed = if lp.stationary || self.dead { 0.0 } else { clip.move_speed() };
             self.legs_rate.ladder = lp.ladder;
             self.torso_rate.move_speed =
                 if tp.stationary { 0.0 } else { torso_clip.as_ref().map_or(0.0, |c| c.move_speed()) };

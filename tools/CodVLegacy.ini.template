@@ -185,18 +185,22 @@ Mw2Hud=1
 ; strike or the EMP may kill or stop someone or something the mission needs, and fail it. A cutscene or a
 ; character switch ends the one running. NukeInMissions=1: the Tactical Nuke there too (0, the default: it
 ; waits for free roam; it kills the mission's people).
-; AllKillstreaks=1 (CODV's default): every killstreak comes at its kill count in one life, from the UAV
-; to the Tactical Nuke. 0: only the three picks below (MW2's rule).
+; AllKillstreaks=1 (CODV's default): all fifteen of MW2's killstreaks come at their kill counts in one life,
+; from the UAV to the Tactical Nuke. 0: only the three picks below (MW2's rule).
 ; SpacedKillstreaks=1 (CODV's default): one reward per kill count, the gaps widening:
-;   UAV 3, Care Package 6, Predator Missile 9, Sentry Gun 12, Precision Airstrike 15, Attack Helicopter 18,
-;   AC-130 22, Chopper Gunner 26, EMP 30, Tactical Nuke 35. 0: MW2's counts (below).
+;   UAV 3, Counter-UAV 4, Care Package 6, Predator Missile 9, Sentry Gun 12, Precision Airstrike 15,
+;   Harrier Strike 17, Attack Helicopter 18, Emergency Airdrop 19, Pave Low 20, Stealth Bomber 21, AC-130 22,
+;   Chopper Gunner 26, EMP 30, Tactical Nuke 35. 0: MW2's counts (below).
 ; Killstreak1..3, the three picks (MW2's kill counts):
 ;   0 off, 1 UAV (3), 2 EMP (15), 3 Care Package (4), 4 Predator Missile (5), 5 Sentry Gun (5),
 ;   6 Precision Airstrike (6), 7 Attack Helicopter (7), 8 AC-130 (11), 9 Chopper Gunner (11),
-;   10 Tactical Nuke (25).
+;   10 Tactical Nuke (25), 11 Counter-UAV (4), 12 Harrier Strike (7), 13 Emergency Airdrop (8),
+;   14 Pave Low (9), 15 Stealth Bomber (9).
+; The Counter-UAV is a GTA adaptation (GTA's hostiles have no radar): for 30 s the police lose track of you
+; and search again every few seconds, knowing where you are only when they see you.
 ; The Predator, AC-130 and Chopper Gunner take your view (look steers / aims, the trigger fires,
 ; Tab changes the AC-130's gun, E toggles thermal); the airstrike shows the ground from above
-; (look moves the target, the trigger confirms, E cancels).
+; (look moves the target, the trigger confirms, E cancels); the Harrier Strike and the Stealth Bomber too.
 ; KillsUav .. KillsNuke: your own kill count for each one, 1 to 50 (0: the counts above, spaced or MW2's).
 ; Scavenger: MW2's perk on every hostile kill: a magazine more for each gun and a frag (0: off).
 Scavenger=1
@@ -254,9 +258,21 @@ ClassPose=1
 ; third-person animation and the class's gun in hand, hidden behind whatever GTA's scene puts in front of him.
 ; 0 = your GTA character.
 ThirdPersonModel=1
+; Killcam: MW2's killcam in Free Roam: 1.5 s after you die, the last 5 seconds from your killer's eyes, then 2 more
+; (E or D-pad right skips it, as MW2's use button). GTA's respawn waits for it. None when no one killed you, nor in a
+; story mission. 0 = off.
+Killcam=1
+; DeathAnimation: MW2's soldier plays MW2's death animation when you die on foot (in the air, in water or in a vehicle
+; GTA's body falls). 0 = GTA's body always.
+DeathAnimation=1
 ; ViewBob: how much the first-person view rises and falls with your steps and dips on a landing (1.0 = MW2's
 ; own, 0 = none; default 0.35).
 ViewBob=0.35
+; ReticleSize: how big the red dot's and the holographic's reticle shows (1.0 = MW2's own size, 0.5 to 4).
+ReticleSize=1.0
+; SharpReticles: the red dot and the holographic's ring drawn crisp at your screen's resolution (1, the default);
+; 0 = MW2's own image, 32 pixels wide and softer.
+SharpReticles=1
 ; SoldierShadow: MW2's soldier casts his own shadow in third person (1, the default; 0 none): his shape seen from
 ; the sun, laid over whatever GTA shows behind him (slopes, steps, walls, roofs).
 SoldierShadow=1
@@ -303,11 +319,16 @@ Killstreak1=1
 Killstreak2=4
 Killstreak3=7
 KillsUav=0
+KillsCounterUav=0
 KillsCarePackage=0
 KillsPredator=0
 KillsSentry=0
 KillsAirstrike=0
+KillsHarrier=0
 KillsHelicopter=0
+KillsEmergencyAirdrop=0
+KillsPaveLow=0
+KillsStealthBomber=0
 KillsAc130=0
 KillsChopperGunner=0
 KillsEmp=0
@@ -322,9 +343,9 @@ GunshipAircraft=1
 ; spares you.
 NukeKillsPlayer=0
 ; ThirdPerson: start in MW2's third-person camera. ThirdPersonKey: C / Back toggle it, and V changes the
-; view in a vehicle (0, the default: first person always). ThirdPersonRange: metres behind.
+; view in a vehicle (1, the default; 0: first person always). ThirdPersonRange: metres behind.
 ThirdPerson=0
-ThirdPersonKey=0
+ThirdPersonKey=1
 ThirdPersonRange=3.05
 ; WeaponSounds: MW2's weapon sounds (imported from your MW2 by INSTALL.bat) played through GTA's audio,
 ; replacing GTA's gun sound on CODV's shots (0: GTA's sounds). SoundGainDb: their level (dB); the menu (/)

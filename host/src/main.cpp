@@ -21,6 +21,7 @@
 #include "input.h"
 #include "hud_render.h"
 #include "killstreak_feed.h"
+#include "killcam.h"
 #include "lifecycle.h"
 #include "cac.h"
 #include "class_pose.h"
@@ -58,6 +59,7 @@
 #include "doors.h"
 #include "radar_box.h"
 #include "viewmodel_feed.h"
+#include "viewmodel_render.h"
 
 #include <main.h>
 #include <windows.h>
@@ -133,18 +135,52 @@ struct StreakKills {
     const char* key;
     const char* label;
 };
-constexpr StreakKills kStreakKills[10] = {
+constexpr StreakKills kStreakKills[] = {
     {CV_KS_UAV, "KillsUav", "UAV"},
+    {CV_KS_COUNTER_UAV, "KillsCounterUav", "Counter-UAV"},
     {CV_KS_CARE_PACKAGE, "KillsCarePackage", "Care Package"},
     {CV_KS_PREDATOR, "KillsPredator", "Predator Missile"},
     {CV_KS_SENTRY, "KillsSentry", "Sentry Gun"},
     {CV_KS_AIRSTRIKE, "KillsAirstrike", "Precision Airstrike"},
+    {CV_KS_HARRIER, "KillsHarrier", "Harrier Strike"},
     {CV_KS_HELICOPTER, "KillsHelicopter", "Attack Helicopter"},
+    {CV_KS_EMERGENCY_AIRDROP, "KillsEmergencyAirdrop", "Emergency Airdrop"},
+    {CV_KS_PAVE_LOW, "KillsPaveLow", "Pave Low"},
+    {CV_KS_STEALTH_BOMBER, "KillsStealthBomber", "Stealth Bomber"},
     {CV_KS_AC130, "KillsAc130", "AC-130"},
     {CV_KS_CHOPPER_GUNNER, "KillsChopperGunner", "Chopper Gunner"},
     {CV_KS_EMP, "KillsEmp", "EMP"},
     {CV_KS_NUKE, "KillsNuke", "Tactical Nuke"},
 };
+constexpr int kStreakKillCount = static_cast<int>(std::size(kStreakKills));
+// The option holding reward `id`'s own kill count.
+constexpr CvOption KillsOption(CvKillstreak id) {
+    return id >= CV_KS_COUNTER_UAV ? static_cast<CvOption>(CV_OPT_KS_KILLS_MORE + (id - CV_KS_COUNTER_UAV))
+                                   : static_cast<CvOption>(CV_OPT_KS_KILLS_FIRST + (id - 1));
+}
+
+// New rewards go at the end: the INI keeps the index.
+constexpr CvKillstreak kRewardChoices[] = {CV_KS_NONE,     CV_KS_UAV,        CV_KS_EMP,   CV_KS_CARE_PACKAGE,
+                                           CV_KS_PREDATOR, CV_KS_SENTRY,     CV_KS_AIRSTRIKE, CV_KS_HELICOPTER,
+                                           CV_KS_AC130,    CV_KS_CHOPPER_GUNNER, CV_KS_NUKE, CV_KS_COUNTER_UAV,
+                                           CV_KS_HARRIER,  CV_KS_EMERGENCY_AIRDROP, CV_KS_PAVE_LOW, CV_KS_STEALTH_BOMBER};
+// Kills: MW2's / CODV's spaced counts.
+const std::vector<std::string> kRewardNames = {"Off",
+                                               "UAV (3)",
+                                               "EMP (15 / 30)",
+                                               "Care Package (4 / 6)",
+                                               "Predator Missile (5 / 9)",
+                                               "Sentry Gun (5 / 12)",
+                                               "Precision Airstrike (6 / 15)",
+                                               "Attack Helicopter (7 / 18)",
+                                               "AC-130 (11 / 22)",
+                                               "Chopper Gunner (11 / 26)",
+                                               "Tactical Nuke (25 / 35)",
+                                               "Counter-UAV (4 / 4)",
+                                               "Harrier Strike (7 / 17)",
+                                               "Emergency Airdrop (8 / 19)",
+                                               "Pave Low (9 / 20)",
+                                               "Stealth Bomber (9 / 21)"};
 
 struct Config {
     // enabled: CODV mode right now (session only). It starts as StartEnabled
@@ -186,6 +222,9 @@ struct Config {
     // Who stands in the player's place in MW2's third person (ThirdPersonModel): 0 the GTA character, 1 MW2's
     // soldier (the default: his body, his animation, the class's gun; hidden behind GTA's scene).
     int thirdPersonModel = 1;
+    // MW2's killcam (Killcam) and death animation (DeathAnimation, for MW2's soldier).
+    bool killcam = true;
+    bool deathAnimation = true;
     float flashlightBrightness = 4.0f;
     // MW2's gun over GTA's radar (GunOverRadar): 0 drawn over it, 1 a faint ghost under it (the default),
     // 2 hidden under it.
@@ -283,7 +322,7 @@ struct Config {
     float leanReach = 0.4f; // CODV's lean (Q / E), metres; 0 off
     int killstreak[3] = {1, 4, 7}; // UAV, Predator Missile, Attack Helicopter (MW2's default picks)
     // The player's own kill count per reward (kStreakKills order; 0: the table's, spaced or MW2's).
-    int streakKills[10] = {};
+    int streakKills[kStreakKillCount] = {};
     float recoil = 1.0f;
     std::uint16_t menuChord = 0x0120;   // Back + LB; 0 = keyboard MenuKey only
     std::uint16_t toggleChord = 0x0220; // Back + RB; 0 = keyboard only
@@ -398,6 +437,8 @@ Config LoadConfig() {
     c.mw2.viewBob = std::clamp(util::IniFloat(ini, "ViewBob", c.mw2.viewBob), 0.0f, 1.0f);
     c.mw2.ownShadow = util::IniFlag(ini, "SoldierShadow", c.mw2.ownShadow);
     worldsoldier::g_ownShadow = c.mw2.ownShadow;
+    vmrender::g_sharpReticle = util::IniFlag(ini, "SharpReticles", true);
+    vmrender::g_reticleSize = std::clamp(util::IniFloat(ini, "ReticleSize", 1.0f), 0.5f, 4.0f);
     c.viewmodel = util::IniFlag(ini, "Viewmodel", c.viewmodel);
     c.viewmodelLight = std::clamp(static_cast<int>(util::IniFloat(ini, "ViewmodelLight", static_cast<float>(c.viewmodelLight))), 0, 2);
     c.muzzleFlash = util::IniFlag(ini, "MuzzleFlash", c.muzzleFlash);
@@ -477,9 +518,9 @@ Config LoadConfig() {
     c.fallDamage = std::clamp(static_cast<int>(util::IniFloat(ini, "FallDamage", static_cast<float>(c.fallDamage))), 0, 2);
     for (int i = 0; i < 3; ++i) {
         const std::string key = "Killstreak" + std::to_string(i + 1);
-        c.killstreak[i] = std::clamp(static_cast<int>(util::IniFloat(ini, key.c_str(), static_cast<float>(c.killstreak[i]))), 0, 10);
+        c.killstreak[i] = std::clamp(static_cast<int>(util::IniFloat(ini, key.c_str(), static_cast<float>(c.killstreak[i]))), 0, static_cast<int>(std::size(kRewardChoices)) - 1);
     }
-    for (int i = 0; i < 10; ++i)
+    for (int i = 0; i < kStreakKillCount; ++i)
         c.streakKills[i] =
             std::clamp(static_cast<int>(util::IniFloat(ini, kStreakKills[i].key, static_cast<float>(c.streakKills[i]))), 0, 50);
     c.life.inMissions = util::IniFlag(ini, "InMissions", c.life.inMissions);
@@ -493,6 +534,8 @@ Config LoadConfig() {
     if (!classChord.empty()) c.classChord = static_cast<std::uint16_t>(std::strtoul(classChord.c_str(), nullptr, 0));
     c.classPose = std::clamp(static_cast<int>(util::IniFloat(ini, "ClassPose", static_cast<float>(c.classPose))), 0, 2);
     c.thirdPersonModel = util::IniFlag(ini, "ThirdPersonModel", true) ? 1 : 0;
+    c.killcam = util::IniFlag(ini, "Killcam", true);
+    c.deathAnimation = util::IniFlag(ini, "DeathAnimation", true);
     depthprobe::g_showDepth = depthprobe::g_enabled;
     depthprobe::g_enabled = depthprobe::g_enabled || c.thirdPersonModel != 0;
     const std::string lightChord = util::IniString(ini, L"CodV", "FlashlightChord");
@@ -519,21 +562,6 @@ void Keyboard(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDownBefore, BOOL isUpNo
 }
 
 // The killstreak picks the menu offers, by INI index (0..2 kept from stage 1: off, UAV, EMP).
-constexpr CvKillstreak kRewardChoices[] = {CV_KS_NONE,     CV_KS_UAV,        CV_KS_EMP,   CV_KS_CARE_PACKAGE,
-                                           CV_KS_PREDATOR, CV_KS_SENTRY,     CV_KS_AIRSTRIKE, CV_KS_HELICOPTER,
-                                           CV_KS_AC130,    CV_KS_CHOPPER_GUNNER, CV_KS_NUKE};
-// Kills: MW2's / CODV's spaced counts.
-const std::vector<std::string> kRewardNames = {"Off",
-                                               "UAV (3)",
-                                               "EMP (15 / 30)",
-                                               "Care Package (4 / 6)",
-                                               "Predator Missile (5 / 9)",
-                                               "Sentry Gun (5 / 12)",
-                                               "Precision Airstrike (6 / 15)",
-                                               "Attack Helicopter (7 / 18)",
-                                               "AC-130 (11 / 22)",
-                                               "Chopper Gunner (11 / 26)",
-                                               "Tactical Nuke (25 / 35)"};
 
 // Bling: the primary's and the secondary's second attachments only with it (_class.gsc giveLoadout).
 int BlingAttach(const Config& c, int slot) {
@@ -621,9 +649,7 @@ void ApplyOptions(const Config& c) {
     g_runtime.SetOption(CV_OPT_LEAN, c.leanReach);
     for (int i = 0; i < 3; ++i)
         g_runtime.SetOption(static_cast<CvOption>(CV_OPT_KS_SLOT1 + i), static_cast<float>(kRewardChoices[c.killstreak[i]]));
-    for (int i = 0; i < 10; ++i)
-        g_runtime.SetOption(static_cast<CvOption>(static_cast<int>(CV_OPT_KS_KILLS_FIRST) + static_cast<int>(kStreakKills[i].id) - 1),
-                            static_cast<float>(c.streakKills[i]));
+    for (int i = 0; i < kStreakKillCount; ++i) g_runtime.SetOption(KillsOption(kStreakKills[i].id), static_cast<float>(c.streakKills[i]));
     // Weapon sets before the saved guns (a switch lays the loadout out anew).
     g_runtime.SetOption(CV_OPT_WEAPON_SETS, c.weaponSets ? 1.0f : 0.0f);
     // The saved MW2 guns and attachments, unless RandomLoadout rolls them all (random guns come with random
@@ -749,10 +775,14 @@ const Description kDescriptions[] = {
     {"Mw2Blood", "MW2 blood", "MW2's blood on the screen as your health drops."},
     {"ViewmodelLight", "Gun lighting", "Hands and gun: fixed daylight, GTA's time of day, or the light around you."},
     {"MuzzleFlash", "Muzzle flash", "MW2's muzzle flash on every shot, lighting up what is around you."},
+    {"SharpReticles", "Sharp red dot / holographic", "The reticle drawn crisp at your resolution. Off: MW2's own small, softer image."},
+    {"ReticleSize", "Red dot / holographic size", "How big the red dot's and the holographic's reticle shows (1.0: MW2's own size)."},
     {"ViewBob", "View bob", "How much the first-person view rises and falls with your steps and dips on a landing (1.0: MW2's own, 0: none)."},
     {"MuzzleFlashStrength", "Muzzle flash strength", "How bright the muzzle flash and its light are (1.0: MW2's own)."},
     {"ShellEject", "Shell casings", "MW2's brass flying out of the gun on every shot."},
     {"FlashlightBrightness", "Flashlight brightness", "How bright the flashlight is (H or Back + Y turns it on and off; FlashlightKey and FlashlightChord in the INI)."},
+    {"Killcam", "Killcam", "MW2's killcam: the last seconds from your killer's eyes as you die (E or D-pad right skips it)."},
+    {"DeathAnimation", "MW2 death animation", "MW2's soldier plays MW2's death animation; off: GTA's body falls."},
     {"ThirdPersonModel", "Third person model", "Who you see in MW2's third person: MW2's soldier with the class's gun, or your GTA character."},
     {"ClassPose", "Class screen pose", "Who poses with your gun on the Create a Class screen: MW2's soldier with MW2's gun, your GTA character, or nobody."},
     {"GunOverRadar", "Gun over radar", "Hands and gun over GTA's minimap: drawn over it, a faint ghost under it, or hidden."},
@@ -1173,6 +1203,10 @@ menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const
     items.push_back(menu::Choice("Gun lighting", "ViewmodelLight", c.viewmodelLight, {"Fixed", "Time of day", "Surroundings"},
                                  [&c](float v) { c.viewmodelLight = std::clamp(static_cast<int>(v), 0, 2); }));
     items.push_back(menu::Flag("Muzzle flash", "MuzzleFlash", c.muzzleFlash, [&c](float v) { c.muzzleFlash = v != 0; }));
+    items.push_back(menu::Flag("Sharp red dot / holographic", "SharpReticles", vmrender::g_sharpReticle,
+                               [](float v) { vmrender::g_sharpReticle = v != 0; }));
+    items.push_back(menu::Number("Red dot / holographic size", "ReticleSize", vmrender::g_reticleSize, 0.5f, 4.0f, 0.25f, "%.2fx",
+                                 [](float v) { vmrender::g_reticleSize = std::clamp(v, 0.5f, 4.0f); }));
     items.push_back(menu::Number("View bob", "ViewBob", c.mw2.viewBob, 0.0f, 1.0f, 0.05f,
                                  "%.2fx", [&c](float v) { c.mw2.viewBob = std::clamp(v, 0.0f, 1.0f); }));
     items.push_back(menu::Number("Muzzle flash strength", "MuzzleFlashStrength", c.muzzleFlashStrength, 0.1f, 1.5f, 0.1f,
@@ -1182,6 +1216,9 @@ menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const
                                  flashlight::kBrightnessMin, flashlight::kBrightnessMax, 1.0f, "%.0f", [&c](float v) {
                                      c.flashlightBrightness = std::clamp(v, flashlight::kBrightnessMin, flashlight::kBrightnessMax);
                                  }));
+    items.push_back(menu::Flag("Killcam", "Killcam", c.killcam, [&c](float v) { c.killcam = v != 0.0f; }));
+    items.push_back(menu::Flag("MW2 death animation", "DeathAnimation", c.deathAnimation,
+                                 [&c](float v) { c.deathAnimation = v != 0.0f; }));
     items.push_back(menu::Choice("Third person model", "ThirdPersonModel", c.thirdPersonModel, {"GTA character", "MW2 soldier"},
                                  [&c](float v) {
                                      c.thirdPersonModel = std::clamp(static_cast<int>(v), 0, 1);
@@ -1211,7 +1248,7 @@ menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const
     for (int i = 0; i < 3; ++i) {
         const std::string key = "Killstreak" + std::to_string(i + 1);
         items.push_back(menu::Choice("Killstreak " + std::to_string(i + 1), key, c.killstreak[i], kRewardNames,
-                                     apply([&c, i](float v) { c.killstreak[i] = std::clamp(static_cast<int>(v), 0, 10); })));
+                                     apply([&c, i](float v) { c.killstreak[i] = std::clamp(static_cast<int>(v), 0, static_cast<int>(std::size(kRewardChoices)) - 1); })));
     }
     items.push_back(menu::Flag("Keep unused killstreaks after death (MW2)", "KeepKillstreaksOnDeath", c.keepKillstreaks,
                                apply([&c](float v) { c.keepKillstreaks = v != 0; })));
@@ -1224,17 +1261,21 @@ menu::Model BuildMenu(Config& c, const std::vector<CvWeaponInfo>& weapons, const
         for (int k = 1; k <= 50; ++k) names.push_back(std::to_string(k));
         return names;
     }();
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < kStreakKillCount; ++i) {
         items.push_back(menu::Choice(std::string(kStreakKills[i].label) + " kills", kStreakKills[i].key, c.streakKills[i],
                                      kKillCounts, apply([&c, i](float v) { c.streakKills[i] = std::clamp(static_cast<int>(v), 0, 50); })));
         items.back().help = "Kills in a row this one needs. Default: the counts above (spaced, or MW2's with spaced off).";
     }
     // Testing: the picked killstreak goes straight into the player's hand (4 / D-pad right calls it in).
-    items.push_back(menu::Choice("Test: grant a killstreak", "", 0, kRewardNames, [](float v) {
-        const int i = static_cast<int>(v);
-        if (i > 0 && i < static_cast<int>(std::size(kRewardChoices))) ksfeed::GrantForTest(kRewardChoices[i]);
+    // Picked first, then given: going through the list must not hand over every one on the way.
+    static int testReward = 0;
+    items.push_back(menu::Choice("Test: killstreak", "", testReward, kRewardNames, [](float v) { testReward = static_cast<int>(v); }));
+    items.back().help = "The killstreak the next line gives you.";
+    items.push_back(menu::Action("Test: give it to me", [](float) {
+        if (testReward > 0 && testReward < static_cast<int>(std::size(kRewardChoices)))
+            ksfeed::GrantForTest(kRewardChoices[testReward]);
     }));
-    items.back().help = "Pick a killstreak to put it in your hand right away (4 / D-pad right calls it in).";
+    items.back().help = "Puts the killstreak above in your hand (4 / D-pad right calls it in).";
 
     items.push_back(menu::Section("Game"));
     items.push_back(menu::Flag("Regenerating health", "RegenHealth", c.regen, apply([&c](float v) { c.regen = v != 0; })));
@@ -1410,6 +1451,21 @@ void ScriptMain() {
         thermalScope = on;
         Call<void>(gta::SET_SEETHROUGH, on ? TRUE : FALSE);
         Log(on ? "CODV: thermal scope on" : "CODV: thermal scope off");
+    };
+    // GTA's light on what the view model's renderer draws (the gun, MW2's soldier).
+    const auto lightInput = [&cfg](vmfeed::Input& vi, Ped player) {
+        const mw2input::Light light = mw2input::ViewmodelLight(Call<int>(gta::GET_CLOCK_HOURS), Call<int>(gta::GET_CLOCK_MINUTES),
+                                                               Call<int>(gta::GET_INTERIOR_FROM_ENTITY, player) != 0);
+        vi.key = light.key, vi.ambient = light.ambient;
+        if (cfg.viewmodelLight == 0) vi.key = 1.0f, vi.ambient = 0.35f; // fixed daylight
+        vi.scene = cfg.viewmodelLight == 2;
+        // GTA's sun and its shade on MW2's gun and soldier (with the scene's light).
+        if (vi.scene && Call<int>(gta::GET_INTERIOR_FROM_ENTITY, player) == 0) {
+            const sunlight::Sun sun = sunlight::Tick(player);
+            vi.sun = true;
+            for (int a = 0; a < 3; ++a) vi.sunView[a] = sun.view[a];
+            vi.key *= sun.lit;
+        }
     };
     CvOutput last{};        // last frame's output (control policy)
     const auto save = [](const std::string& key, const std::string& value) {
@@ -1695,6 +1751,24 @@ void ScriptMain() {
             Call<BOOL>(gta::IS_PLAYER_CONTROL_ON, Call<Player>(gta::PLAYER_ID)))
             drive.Preload(now);
         const char* blocked = lifecycle::Blocked(player, cfg.life);
+        // MW2's killcam and death animation: before CODV lets go of a dead player. Free Roam only: a story mission
+        // has its own fail screen (its flag drops as the player dies: one seen moments ago still counts).
+        {
+            static DWORD missionAt = 0;
+            if (Call<BOOL>(gta::GET_MISSION_FLAG)) missionAt = now ? now : 1;
+            killcam::Frame kc;
+            kc.killcam = cfg.killcam;
+            kc.deathAnim = cfg.deathAnimation && cfg.thirdPersonModel != 0 && cfg.viewmodel && cfg.mw2Movement;
+            kc.on = cfg.enabled && cfg.playMode == 0 && g_runtime.IsLoaded() && (!missionAt || now - missionAt > 5000) &&
+                    !Call<BOOL>(gta::NETWORK_IS_GAME_IN_PROGRESS) && !Call<BOOL>(gta::IS_CUTSCENE_ACTIVE);
+            kc.move = mw2drv.Active() ? &mw2drv.Last() : nullptr;
+            kc.tilt = mw2drv.ThirdPerson() ? mw2drv.ProneTilt() : 0.0f;
+            kc.roll = mw2drv.ThirdPerson() ? mw2drv.ProneRoll() : 0.0f;
+            kc.shot = last.shot_count > 0;
+            kc.fov = mw2input::VerticalFov(mw2input::LensFov(cfg.mw2.fov, 0.0f, 0.0f));
+            kc.dt = Call<float>(gta::GET_FRAME_TIME);
+            killcam::Tick(g_runtime, player, kc, Log);
+        }
         // After a character switch (or a mission placing the player far off): GTA settles him first.
         {
             std::string note;
@@ -1834,8 +1908,29 @@ void ScriptMain() {
         if (!want) {
             ThermalScope(false);
             doors::CloseAll();
-            vmfeed::Update(g_runtime, vmfeed::Input{});
-            vmfeed::UpdateHud(g_runtime, vmfeed::HudInput{});
+            {
+                // The player's death: MW2's soldier dying, then the killcam with MW2's HUD for it.
+                vmfeed::Input vi;
+                vmfeed::HudInput hi;
+                if (killcam::Active()) {
+                    worldsoldier::View wv{};
+                    unsigned msAgo = 0;
+                    if (killcam::Soldier(wv, msAgo) && worldsoldier::Replay(g_runtime, wv, msAgo)) {
+                        vi.active = true;
+                        vi.cgFov = cfg.mw2.fov;
+                        lightInput(vi, player);
+                    }
+                    CvStreakView kv{};
+                    if (killcam::Hud(kv)) {
+                        g_runtime.KillstreakView(kv);
+                        hi.active = true;
+                        hi.crosshair = false;
+                        hi.weaponBar = true;
+                    }
+                }
+                vmfeed::Update(g_runtime, vi);
+                vmfeed::UpdateHud(g_runtime, hi);
+            }
             bodyfeed::Tick(g_runtime, player, false, 0.0f, Log);
             grenadefeed::Tick(g_runtime, player, false, Log);
             equip::Tick(g_runtime, player, equip::Frame{}, Log);
@@ -1981,18 +2076,7 @@ void ScriptMain() {
                 for (float& k : vi.keepOut) k = 0.0f;
             }
             vi.cgFov = cfg.mw2.fov;
-            const mw2input::Light light = mw2input::ViewmodelLight(Call<int>(gta::GET_CLOCK_HOURS), Call<int>(gta::GET_CLOCK_MINUTES),
-                                                                   Call<int>(gta::GET_INTERIOR_FROM_ENTITY, player) != 0);
-            vi.key = light.key, vi.ambient = light.ambient;
-            if (cfg.viewmodelLight == 0) vi.key = 1.0f, vi.ambient = 0.35f; // fixed daylight
-            vi.scene = cfg.viewmodelLight == 2;
-            // GTA's sun and its shade on MW2's gun and soldier (with the scene's light).
-            if (vi.scene && Call<int>(gta::GET_INTERIOR_FROM_ENTITY, player) == 0) {
-                const sunlight::Sun sun = sunlight::Tick(player);
-                vi.sun = true;
-                for (int a = 0; a < 3; ++a) vi.sunView[a] = sun.view[a];
-                vi.key *= sun.lit;
-            }
+            lightInput(vi, player);
             // The heartbeat sensor's display, while the gun shown carries one.
             heartbeat::Tick(player, vi.active && vmfeed::TrackerShown(),
                             mw2drv.CurrentView().active ? mw2drv.CurrentView().heading
@@ -2211,7 +2295,7 @@ void ScriptMain() {
             std::snprintf(line, sizeof(line), "CODV %s | %s", g_runtime.StatusText().c_str(), drive.Status().c_str());
             hud::DrawText(line, 0.01f, 0.01f, 0.3f, 255, 255, 255, false);
             std::string mw2Line =
-                mw2drv.Status() + " | " + vmfeed::Status() + " | " + bodyfeed::Status() + " | " + gtaaudio::Status() + " | " + grenadefeed::Status() + " | " + equip::Status() + " | " + tactical::Status() + " | " + ksfeed::Status() + " | " + juggernauts.Status();
+                mw2drv.Status() + " | " + vmfeed::Status() + " | " + bodyfeed::Status() + " | " + gtaaudio::Status() + " | " + grenadefeed::Status() + " | " + equip::Status() + " | " + tactical::Status() + " | " + killcam::Status() + " | " + ksfeed::Status() + " | " + juggernauts.Status();
 #if CODV_EXPERIMENTAL
             mw2Line += " | " + experimentalModes.Status();
 #endif
@@ -2244,6 +2328,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         // reserved != nullptr: the process is exiting; let the OS reclaim.
         if (reserved == nullptr) {
             vmfeed::Stop();
+            killcam::Stop(Log);
             bodyfeed::Stop(Log);
             gtaaudio::Stop(); // the feeder thread pulls from the runtime handle
             g_runtime.Release();

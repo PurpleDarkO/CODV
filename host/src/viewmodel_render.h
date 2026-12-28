@@ -9,6 +9,7 @@
 #include "dds.h"
 #include "heartbeat_rules.h"
 
+#include <atomic>
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
@@ -76,6 +77,10 @@ struct Frame {
 };
 
 void SetLog(LogFn log);
+// The red dots' and the holographic's reticle size (1: MW2's own), read as each frame draws.
+inline std::atomic<float> g_reticleSize{1.0f};
+// Those reticles drawn sharp at the screen's resolution (else MW2's own 32 x 32 image).
+inline std::atomic<bool> g_sharpReticle{true};
 // Draws `frame` over the swapchain's current backbuffer, restoring all
 // pipeline state it touched. Returns true when something was drawn.
 bool Present(IDXGISwapChain* swapChain, const Frame& frame);

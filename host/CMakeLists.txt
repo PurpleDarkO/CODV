@@ -13,6 +13,7 @@ endif()
 add_library(CodVLegacy SHARED
   src/main.cpp
   src/lifecycle.cpp
+  src/killcam.cpp
   src/runtime_bridge.cpp
   src/gunplay.cpp
   src/hud.cpp

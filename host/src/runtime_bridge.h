@@ -96,6 +96,10 @@ public:
     bool ClassNames(const char* names);
     // MW2's soldier in the world this frame; true when he is shown (false with a runtime without him).
     bool WorldSoldier(const CvWorldSoldier& s);
+    // The killcam's: MW2's soldier recorded, his death, and him as he was (false in an older runtime).
+    void SoldierRecord(bool on);
+    bool SoldierDeath(const CvSoldierDeath& d);
+    bool SoldierReplay(std::uint32_t msAgo, const CvWorldSoldier& s);
     bool Refill();
     // The MW2 player's supplies (CvSupply): a pack, a found-guns run's start, a gun or a grenade found; with
     // CV_SUPPLY_GUNS the number of guns carried. 0: nothing taken, no MW2 gunner yet, or an older runtime.
@@ -161,6 +165,9 @@ private:
     CvMw2ClassScreenFn classScreen_ = nullptr;       // optional
     CvMw2ClassNamesFn classNames_ = nullptr;         // optional
     CvMw2WorldSoldierFn worldSoldier_ = nullptr;     // optional
+    CvMw2SoldierRecordFn soldierRecord_ = nullptr;   // optional
+    CvMw2SoldierDeathFn soldierDeath_ = nullptr;     // optional
+    CvMw2SoldierReplayFn soldierReplay_ = nullptr;   // optional
     CvMw2ScorebarFn scorebar_ = nullptr;     // optional
     CvMw2BoardNoticeFn boardNotice_ = nullptr; // optional
     CvAliasLoopFn aliasLoop_ = nullptr;        // optional

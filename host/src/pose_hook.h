@@ -42,6 +42,16 @@ bool HideHead(const probe::SkeletonInfo& skeleton, std::uint16_t headTag, int& b
 void ShowHead(std::uintptr_t skeleton, void (*log)(const char*));
 // How many times the head was collapsed after GTA's tasks (0: GTA's tasks never ran for it since).
 unsigned HeadWrites(std::uintptr_t skeleton);
+// Actors (the killcam's characters): another ped wearing a pose of the host's every frame, written after GTA's
+// anim job tasks for its skeleton (a hidden head stays hidden). The ped must stay alive in memory (a mission
+// entity) until EndActor. Script thread. BeginActor: a slot, or -1 (no slot free, too many bones, no tasks).
+int BeginActor(const probe::SkeletonInfo& skeleton, void (*log)(const char*));
+// Bone OBJECT matrices as PublishPose's; ignored unless `count` is the actor's.
+void PoseActor(int slot, const float* bones, int count);
+void EndActor(int slot, void (*log)(const char*));
+// How many times an actor's pose was written (0: GTA's tasks never ran for it).
+unsigned ActorWrites(int slot);
+
 // Whether the anim job tasks are detoured (needed for either use).
 bool JobsInstalled();
 

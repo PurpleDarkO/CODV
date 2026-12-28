@@ -91,11 +91,18 @@ GTA is the world. Every MW2 asset is read from the player's own copy at setup ti
 | Equipment | Tactical Insertion and Blast Shield |
 | Weapons | Take a fallen enemy's gun (hold F); a smooth weapon switch on the run; MW2's view bob |
 
+## In 0.9.0
+
+| Area | What came |
+|---|---|
+| Killcam | MW2's killcam: the last five seconds from your killer's eyes; MW2's death animation for your soldier |
+| Killstreaks | The last five: Counter-UAV, Harrier Strike, Emergency Airdrop, Pave Low, Stealth Bomber; all fifteen now |
+| Sights | Red dot and holographic drawn as MW2's reflex sights, sharp, with their size to pick |
+| Controller and keys | Third person on C / Back by default |
+
 ## Next
 
-- MW2's death animation in third person.
 - The weapon swap: the held gun, the enemy's ammo, a pad button.
-
 - Movement tuning: the remaining small hitches at car corners and low fences.
 
 ## Later

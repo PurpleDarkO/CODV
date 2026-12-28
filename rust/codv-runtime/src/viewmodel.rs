@@ -224,6 +224,10 @@ pub struct Viewmodels {
     world_bones: Vec<[f32; 12]>,
     world_fov: f32,
     world_at: Option<std::time::Instant>,
+    /// The gun the world's bones are for (`world`'s, or the replayed soldier's).
+    world_gun: String,
+    /// His last seconds (the killcam's).
+    pub replay: crate::replay::Replay,
 }
 
 impl Viewmodels {
@@ -283,6 +287,8 @@ impl Viewmodels {
             world_bones: Vec::new(),
             world_fov: 50.0,
             world_at: None,
+            world_gun: String::new(),
+            replay: Default::default(),
         })
     }
 
@@ -616,7 +622,9 @@ impl Viewmodels {
                 // Never the view model's current mesh, nor a soldier shown.
                 let keep: Vec<u32> = [&self.soldier, &self.world]
                     .iter()
-                    .filter_map(|s| s.as_ref().and_then(|(g, _)| self.soldier_mesh.get(g).copied()))
+                    .filter_map(|s| s.as_ref().map(|(g, _)| g.as_str()))
+                    .chain(self.replay.guns())
+                    .filter_map(|g| self.soldier_mesh.get(g).copied())
                     .collect();
                 if let Some(i) = self.meshes.iter().position(|(m, _)| *m != self.mesh_id && !keep.contains(m)) {
                     let (old, _) = self.meshes.remove(i);
@@ -656,6 +664,36 @@ impl Viewmodels {
         };
     }
 
+    /// Keeps `pose_world`'s soldier for the killcam.
+    pub fn record_world(&mut self) {
+        if let Some((gun, _)) = &self.world {
+            self.replay.push(std::time::Instant::now(), gun, &self.world_skin);
+        }
+    }
+
+    /// The dead soldier: `pose_world`'s, posed by `pose` and his gun let go. False: there is none.
+    pub fn pose_fallen(&mut self, pose: &dyn Fn(&xmodel_runtime::DObj) -> Option<Vec<glam::Mat4>>) -> bool {
+        let Some((_, s)) = &self.world else { return false };
+        let Some(world) = pose(s.dobj()) else { return false };
+        self.world_skin = s.skin_unarmed(&world);
+        self.record_world();
+        true
+    }
+
+    /// Him as he was `ago`, seen by the host's camera (`place_world`'s arguments). False: no recording.
+    pub fn place_replay(&mut self, ago: std::time::Duration, m: glam::Mat4, fov: f32) -> bool {
+        let now = std::time::Instant::now();
+        let Some((gun, skin)) = self.replay.at(now.checked_sub(ago).unwrap_or(now)) else { return false };
+        if !self.soldier_mesh.contains_key(gun) {
+            return false;
+        }
+        self.world_bones = codv_engine::soldier::rows(&skin, m);
+        self.world_gun = gun.to_owned();
+        self.world_fov = fov;
+        self.world_at = Some(now);
+        true
+    }
+
     /// Where the host's camera sees him: `model_to_view` (his model space to D3D view space, inches) and the
     /// view's vertical field of view; None: not shown. Sent every frame he is.
     pub fn place_world(&mut self, place: Option<(glam::Mat4, f32)>) {
@@ -664,6 +702,11 @@ impl Viewmodels {
                 self.world_bones = codv_engine::soldier::rows(&self.world_skin, m);
                 self.world_fov = fov;
                 self.world_at = Some(std::time::Instant::now());
+                if let Some((g, _)) = &self.world
+                    && self.world_gun != *g
+                {
+                    self.world_gun = g.clone();
+                }
             }
             _ => {
                 self.world_bones.clear();
@@ -674,11 +717,10 @@ impl Viewmodels {
 
     /// (mesh id, bones, vertical field of view) of MW2's soldier in the world, while the host places him.
     pub fn world_frame(&self) -> Option<(u32, &[[f32; 12]], f32)> {
-        let (gun, _) = self.world.as_ref()?;
         if self.world_at.is_none_or(|t| t.elapsed().as_millis() > 500) || self.world_bones.is_empty() {
             return None;
         }
-        Some((*self.soldier_mesh.get(gun)?, self.world_bones.as_slice(), self.world_fov))
+        Some((*self.soldier_mesh.get(&self.world_gun)?, self.world_bones.as_slice(), self.world_fov))
     }
 
     /// The soldier of `faction` for a class carrying `primary` and `secondary` (MENU_GUNS base names), as

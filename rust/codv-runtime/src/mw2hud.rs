@@ -381,6 +381,10 @@ impl Mw2Hud {
         if self.streak_view.kind != streaks::ViewKind::None {
             self.streak_overlay(&mut out, &sp, view);
             self.streak_notices(&mut out, &sp);
+            // MW2's killstreak menus hide in the killcam (inKillcam).
+            if self.streak_view.kind == streaks::ViewKind::Killcam {
+                return out;
+            }
             self.killstreak_splash(&mut out, &sp);
             self.score_popup(&mut out, &sp);
             self.kill_splash(&mut out, &sp);
@@ -1162,6 +1166,31 @@ mod tests {
     /// The Chopper Gunner: the heading tape scrolls with the camera (two quads across the image's
     /// seam), the turret's reticle sits at the centre, and a hostile held near the crosshair gets
     /// the locking box, then the locked box.
+    #[test]
+    fn the_killcam_shows_mw2s_bars_title_timer_and_message() {
+        let mut hud = Mw2Hud::new(hud());
+        let player = Mw2Player::new([0.0; 3], 0.0);
+        hud.streak_view = StreakView {
+            kind: ViewKind::Killcam,
+            seconds_left: 4.96,
+            hint: "PLATFORM_PRESS_TO_RESPAWN".into(),
+            ..Default::default()
+        };
+        let q = hud.draw(&player, &Weapon::default(), view(), &[]);
+        let bars: Vec<&Quad> = q.iter().filter(|x| x.flags & QUAD_SOLID != 0).collect();
+        assert_eq!(bars.len(), 2);
+        let (top, bottom) = (bars[0], bars[1]);
+        let v = view();
+        // 54 and 65 of MW2's 480 lines, the whole width.
+        assert!((top.xy[2][1] - v.height * 54.0 / 480.0).abs() < 1.0, "{:?}", top.xy);
+        assert!((bottom.xy[0][1] - v.height * 415.0 / 480.0).abs() < 1.0, "{:?}", bottom.xy);
+        assert!(top.xy[0][0] <= 0.5 && top.xy[1][0] >= v.width - 0.5);
+        assert_eq!(top.color, [0.49, 0.05, 0.03, 0.5]);
+        // The title, the timer: letters inside the top bar's height (and no weapon bar).
+        assert!(q.len() > bars.len());
+        assert_eq!(images(&hud, &q, "hud_weaponbar"), 0);
+    }
+
     #[test]
     fn the_chopper_gunner_draws_its_tape_reticle_and_lock() {
         let pic = |bg: &str, od: i32, rect: [f32; 4], align: i32| Item {

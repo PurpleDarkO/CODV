@@ -195,12 +195,13 @@ if ($cmake) {
 }
 
 # Python 3.11+ (bootstrap prefers the py launcher, then python).
+# No double quotes in the probe: Windows PowerShell 5.1 drops them from a program's arguments.
 $pyFound = $null
 foreach ($cand in @(@('py', '-3'), @('python'), @('python3'))) {
     $cmd = Get-Command $cand[0] -ErrorAction SilentlyContinue
     if (-not $cmd) { continue }
     $extra = @($cand | Select-Object -Skip 1)
-    $out = @(Invoke-Quiet $cmd.Source ($extra + @('-c', 'import sys; print("%d.%d.%d" % sys.version_info[:3])')))
+    $out = @(Invoke-Quiet $cmd.Source ($extra + @('-c', 'import sys; print(sys.version.split()[0])')))
     if (-not $out) {
         if ($cmd.Source -match 'WindowsApps') {
             Add-Result 'WARN' "Python ($($cand -join ' '))" 'the Microsoft Store shortcut, not a real Python' 'Install Python from https://www.python.org/downloads/ or turn the alias off in Settings > Apps > App execution aliases.'

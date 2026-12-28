@@ -30,6 +30,7 @@ pub const MAX_VOICES: usize = 32;
 /// Secondary and chain aliases followed this deep (IW4 data never nests more).
 const MAX_LINKS: u32 = 4;
 /// IW4 SndAliasFlags (asset_iw4::snd_alias).
+#[cfg(test)]
 pub const FLAG_LOOPING: u32 = 0x1;
 
 /// One variant of an alias as the import wrote it.
@@ -300,12 +301,11 @@ impl Mixer {
             if self.voices.len() >= MAX_VOICES {
                 self.voices.remove(0);
             }
-            let looping = v.flags & FLAG_LOOPING != 0 && v.chain.is_empty();
-            self.voices.push(Voice { pcm, pos: 0.0, step, gain, delay: start, looping, tag: 0, level: 1.0 });
+            // Once through, an alias MW2 loops too (the Harrier's cannon): MW2's script stops those, and only
+            // `play_loop`'s have a handle here to be stopped by.
+            self.voices.push(Voice { pcm, pos: 0.0, step, gain, delay: start, looping: false, tag: 0, level: 1.0 });
             started += 1;
-            if !looping {
-                started += self.play_linked(aliases, src, &v.chain, start + length, depth + 1, scale);
-            }
+            started += self.play_linked(aliases, src, &v.chain, start + length, depth + 1, scale);
         }
         started + self.play_linked(aliases, src, &v.secondary, delay, depth + 1, scale)
     }

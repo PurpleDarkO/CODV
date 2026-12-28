@@ -27,9 +27,9 @@ struct Settings {
     float viewBob = 0.35f; // MW2's first-person view bob and landing dip, scaled (ViewBob; 1: MW2's own)
     // F4b: MW2's third-person camera (cg_thirdPerson), toggled with GTA's camera key (V / Back).
     bool thirdPerson = false;
-    // The key that flips it (C / Back) and GTA's camera key in a vehicle (V): off by default, the view
-    // stays first person (ThirdPersonKey=1 lets them change it).
-    bool thirdPersonKey = false;
+    // The key that flips it (C / Back) and GTA's camera key in a vehicle (V): the view
+    // stays first person with ThirdPersonKey=0 (1, the default, lets them change it).
+    bool thirdPersonKey = true;
     float thirdPersonRange = 120.0f * 0.0254f; // cg_thirdPersonRange 120 units, metres
     float thirdPersonAngle = 0.0f;             // cg_thirdPersonAngle
     // CS-style number keys: 1 knife, 2 primary, 3 secondary, 4 frag (NumberKeys=1).
@@ -94,6 +94,9 @@ public:
         roll = proneRoll_;
         return true;
     }
+    // Prone on a slope: his body along the ground (degrees), as WorldView gives them.
+    float ProneTilt() const { return proneTilt_; }
+    float ProneRoll() const { return proneRoll_; }
     // The CODV menu is open: MW2 keeps the player and the view, with no input (no move, look, fire).
     void FreezeInput(bool on) { inputFrozen_ = on; }
     // The pad's raw buttons this frame (XInput): D-pad left throws MW2's special grenade on a pad.

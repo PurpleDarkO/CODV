@@ -153,6 +153,9 @@ enum CvOption : std::uint32_t {
     // The class menu's apply-now: the gun it edits for slot `value` (0 primary, 1 secondary, 2 key 3, 3 key 5)
     // raised at once.
     CV_OPT_APPLY_NOW = 77,
+    // The player's own kill count for CV_KS_COUNTER_UAV .. CV_KS_STEALTH_BOMBER: CV_OPT_KS_KILLS_MORE + (id - 11),
+    // as CV_OPT_KS_KILLS_FIRST's (78 .. 82).
+    CV_OPT_KS_KILLS_MORE = 78,
     CV_OPT_PLAYER_HURT = 75, // the player was hurt (value ignored): MW2's soldier flinches // MW2's soldier's faction: 0 TF141, 1 Rangers, 2 SEALs, 3 Militia, 4 OpFor, 5 Spetsnaz
     // The player's own kill count for a reward: CV_OPT_KS_KILLS_FIRST + (CvKillstreak id - 1), 1..99 kills, 0 back
     // to the table's (spaced or MW2's); over every other count. A runtime without them returns 0 (ABI 10, optional).
@@ -192,6 +195,12 @@ enum CvKillstreak : std::uint32_t {
     CV_KS_AC130 = 8,
     CV_KS_CHOPPER_GUNNER = 9,
     CV_KS_NUKE = 10,
+    // Added in 0.9.0 (ABI 10 addition): the rest of MW2's fifteen.
+    CV_KS_COUNTER_UAV = 11,
+    CV_KS_HARRIER = 12,
+    CV_KS_EMERGENCY_AIRDROP = 13,
+    CV_KS_PAVE_LOW = 14,
+    CV_KS_STEALTH_BOMBER = 15,
 };
 
 struct CvCreateInfo {
@@ -410,8 +419,8 @@ struct CvVmVertex {
     std::uint8_t bones[4];
     float weights[4];
 };
-// CV_VM_DRAW_EMISSIVE: a sight's reticle, drawn as light (unlit, added); CV_VM_DRAW_TINT_RED: its image is a
-// grey mask, tinted red (the red dot's and the holographic's); CV_VM_DRAW_TRACKER: the heartbeat sensor's screen
+// CV_VM_DRAW_EMISSIVE: a sight's reticle, drawn as light (unlit, added); CV_VM_DRAW_TINT_RED: a reflex
+// sight's (the red dots' and the holographic's), drawn as MW2's reflexsight shader does; CV_VM_DRAW_TRACKER: the heartbeat sensor's screen
 // (the host draws the sensor's display on it). An older runtime never sets them.
 enum CvVmDrawFlags : std::uint32_t {
     CV_VM_DRAW_ALPHA_TEST = 1u << 0,
@@ -664,6 +673,7 @@ static_assert(sizeof(CvStreakInput) == 40 && offsetof(CvStreakInput, key_label) 
 #define CV_VIEW_AC130 2u
 #define CV_VIEW_CHOPPER 3u
 #define CV_VIEW_TARGET_MAP 4u
+#define CV_VIEW_KILLCAM 5u       // seconds_left: its timer; hint: MW2's skip message
 #define CV_VIEW_RELOADING 1u     // the AC-130's gun reloads
 #define CV_VIEW_STATIC 2u        // the Predator's static after the hit
 #define CV_VIEW_NUKE 4u          // a nuke is inbound (nuke_seconds)
@@ -884,6 +894,24 @@ struct CvWorldSoldier {
 };
 static_assert(sizeof(CvWorldSoldier) == 68, "CvWorldSoldier");
 typedef std::uint32_t (*CvMw2WorldSoldierFn)(const void*, const CvWorldSoldier*);
+// The killcam's soldier (optional exports, ABI 10 additions). cv_mw2_soldier_record: his posed skin is kept after
+// every cv_mw2_step for the last 10 s, shown or not (0: stops and forgets them, with the death).
+// cv_mw2_soldier_death: MW2's death animation on him, every frame from the player's death on (begin 1 the first
+// time, before cv_mw2_despawn), recorded with the rest; 0: there is no soldier for it. cv_mw2_soldier_replay: him
+// as he was ms_ago, placed as cv_mw2_world_soldier places him; 1 when he is shown.
+struct CvSoldierDeath {
+    std::uint32_t size;
+    std::uint32_t begin;
+    std::uint32_t damage;   // 0 bullet, 1 light explosion, 2 explosion
+    std::uint32_t location; // 0 torso, 1 head, 2 neck, 3 legs
+    float travel[2];        // the way the blow travelled, GTA world XY (0, 0: unknown)
+    float dt;               // seconds since the last call
+    std::uint32_t reserved;
+};
+static_assert(sizeof(CvSoldierDeath) == 32, "CvSoldierDeath");
+typedef void (*CvMw2SoldierRecordFn)(void*, std::uint32_t on);
+typedef std::uint32_t (*CvMw2SoldierDeathFn)(void*, const CvSoldierDeath*);
+typedef std::uint32_t (*CvMw2SoldierReplayFn)(void*, std::uint32_t ms_ago, const CvWorldSoldier*);
 // cv_mw2_class_names (optional, ABI 10 addition): the player's names for the five custom classes, five 32-byte
 // NUL-terminated UTF-8 strings (an empty one: MW2's "Custom Class N").
 typedef std::uint32_t (*CvMw2ClassNamesFn)(const void*, const char* names);

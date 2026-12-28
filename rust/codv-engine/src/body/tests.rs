@@ -235,3 +235,39 @@ fn print_mw2_bind_axes() {
         println!("{n}: {:?}", b[d.find(n).unwrap()].w_axis.truncate());
     }
 }
+
+#[test]
+fn a_death_lays_him_down_with_the_scripts_animation() {
+    let Some(src) = sources() else { return };
+    let death = |damage, location, direction, moving: bool| {
+        let mut rig = Rig::new(Arc::clone(&src));
+        let forward = if moving { 127 } else { 0 };
+        rig.frames(MoveInput { msec: MS, forward, ..Default::default() }, 60);
+        rig.body.die(&mut rig.player, Some(RIFLE), Death { damage, location, direction });
+        let mut low = f32::MAX;
+        for _ in 0..240 {
+            rig.body.advance(&rig.player, MS as f32 / 1000.0).unwrap();
+            let pose = rig.body.pose_dead_on(&rig.body.sources().dobj);
+            let head = pose[rig.body.sources().dobj.find("j_head").unwrap()].w_axis;
+            assert!(head.is_finite());
+            low = head.z;
+        }
+        println!("{damage}/{location}/{direction} moving {moving}: {} head at {low:.1}", rig.legs());
+        assert!(low < 25.0, "still up: head at {low}");
+        rig.legs()
+    };
+    assert!(death(0, 0, 0, false).contains("death"));
+    assert!(death(0, 1, 0, false).contains("pb_stand_death"));
+    assert!(death(2, 0, 3, false).contains("explosion_death"), "blown from behind");
+    assert!(death(0, 0, 0, true).contains("death_run"), "shot while running");
+}
+
+#[test]
+fn a_blows_side_follows_mw2s() {
+    let north = [0.0, 1.0];
+    assert_eq!(Death::side(north, [0.0, -30.0]), 0, "travelling at his face");
+    assert_eq!(Death::side(north, [0.0, 2.0]), 3, "from behind");
+    assert_eq!(Death::side(north, [5.0, 0.0]), 1, "from his left, travelling right");
+    assert_eq!(Death::side(north, [-5.0, 0.0]), 2);
+    assert_eq!(Death::side(north, [0.0, 0.0]), 0, "nowhere");
+}

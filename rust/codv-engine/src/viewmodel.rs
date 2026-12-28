@@ -712,10 +712,11 @@ pub(crate) fn append_model(mesh: &mut Mesh, m: &vm::Model, bone_base: usize, hid
             continue;
         }
         let name = s.material.name.to_ascii_lowercase();
-        // Scope and sight lenses (glass) need the scope's render path (later); the reticles are surfaces of
+        // The red dot's and the holographic's glass draws as MW2's (a blended surface under the reticle). Scope
+        // lenses need the scope's render path (later); the reticles are surfaces of
         // their own (the red dot's mtl_weapon_red_cross_small, the holographic's ..._red_dot3, the ACOG's
         // ..._reticle), drawn by the host as light (CV_VM_DRAW_EMISSIVE).
-        if name.contains("lens") {
+        if name.contains("lens") && !name.contains("reflex_lens") && !name.contains("eotech_2_lens") {
             continue;
         }
         let base = mesh.vertices.len() as u32;

@@ -41,9 +41,6 @@ void Logf(const char* fmt, A... a) {
 constexpr float kReticleBrightness = 1.6f;
 // MW2's soldier's own shadow at full sun: how much of the ground's light it takes.
 constexpr float kShadowDarkness = 0.5f;
-// MW2's red for the reticles drawn from a grey mask (CV_VM_DRAW_TINT_RED: the red dot, the holographic's ring), in
-// linear light (the shader works linear and encodes at the end): about sRGB (255, 40, 25) at the dot's core.
-constexpr float kReticleRed[3] = {1.0f, 0.02f, 0.01f};
 // How much a reticle hides what is behind it at its brightest (0: purely added; 1: opaque).
 constexpr float kReticleCover = 0.7f;
 constexpr UINT kMaxBones = 256;
@@ -64,7 +61,8 @@ cbuffer Frame : register(b0) {
     float4 detail;   // xy: the detail map's tiling, z: has a detail map
     float4 world;    // GTA's scene depth to hide behind: x near, y far (metres), z on, w multisampled
     float4 look;     // x: the specular highlight's strength (MW2's soldier's cloth takes far less than a gun)
-    float4 plane;    // (unused)
+    float4 reflex;   // x: a reflex sight's reticle (detail.xy its scale, the detail map its lens mask): 1 the red
+                     // dot, 2 the holographic's ring; y: drawn sharp (else MW2's own image)
     float4 shade;    // x: the shadow map's pass (depth from the sun), y: the shadow's darkness, zw: the screen's size
     row_major float4x4 lightMat; // view space (inches) to the sun's shadow map (x, y -1..1; z 0..1)
 };
@@ -76,6 +74,7 @@ struct VSIn {
 struct VSOut {
     float4 pos : SV_Position; float3 nrm : NORMAL; float3 tan : TANGENT; float3 bit : BINORMAL; float2 uv : TEXCOORD0;
     float depth : TEXCOORD1; // view space z (inches)
+    float3 view : TEXCOORD2; // view space position (inches)
 };
 float3 Xp(uint b, float3 p) { return float3(dot(rows[b*3], float4(p,1)), dot(rows[b*3+1], float4(p,1)), dot(rows[b*3+2], float4(p,1))); }
 float3 Xv(uint b, float3 v) { return float3(dot(rows[b*3].xyz, v), dot(rows[b*3+1].xyz, v), dot(rows[b*3+2].xyz, v)); }
@@ -94,6 +93,7 @@ VSOut VsMain(VSIn i) {
     o.bit = cross(o.nrm, o.tan) * (i.tan.w < 0 ? -1.0 : 1.0);
     o.uv = i.uv;
     o.depth = p.z;
+    o.view = p;
     return o;
 }
 Texture2D colorMap : register(t0);
@@ -173,8 +173,53 @@ float4 ShadowPs(float4 pos : SV_Position) : SV_Target {
     if (lit <= 0) discard;
     return float4(0, 0, 0, shade.y * lit / 9);
 }
+// MW2's reflexsight.hlsl (the red dots and the holographic's ring): the image stands at infinity straight ahead of
+// the sight, not on its glass, so it is looked up by the angle between the view ray and the sight's axis: small,
+// sharp and still while the gun sways. Its grey becomes a red that turns white hot at the core, premultiplied, in
+// display space, as MW2 blends it.
+// Drawn sharp (reflex.y): the same shapes at MW2's proportions, worked out for each screen pixel, since its image
+// is only 32 texels wide (blurred and blocky at today's resolutions) and its lens mask is mottled with dirt.
+float Cover(float d, float halfWidth, float px) { return saturate((halfWidth - d) / px + 0.5); }
+float4 Sharp(float2 q) {
+    float px = max(max(length(ddx(q)), length(ddy(q))), 1e-5);
+    float r = length(q);
+    bool ring = reflex.x > 1.5;
+    float shape = 0;
+    if (ring) {
+        float hw = max(0.0145, 0.6 * px);
+        float2 a = abs(q);
+        shape = max(Cover(abs(r - 0.285), hw, px),
+                    max(Cover(a.x, hw, px) * Cover(abs(a.y - 0.34), 0.055, px), Cover(a.y, hw, px) * Cover(abs(a.x - 0.34), 0.055, px)));
+    }
+    float rad = max(ring ? 0.045 : 0.05, 1.5 * px);
+    float dot0 = Cover(r, rad, px);
+    float hot = exp(-pow(r / (rad * 0.6), 2)) * dot0;
+    float glow = exp(-pow(r / (rad * 1.9), 2)) * (ring ? 0.2 : 0.27);
+    float a = max(shape, dot0) * 0.96;
+    float3 c = float3(1, 0.06 + 0.55 * hot, 0.05 + 0.5 * hot);
+    return float4(c * a + float3(glow, 0, 0) * (1 - a), a + glow * (1 - a)); // premultiplied, the shape over its glow
+}
+float3 Decode(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+float4 Reflex(VSOut i) {
+    float3 dir = normalize(i.view), n = normalize(i.nrm);
+    float3 t = normalize(i.tan - n * dot(n, i.tan)), b = cross(n, t);
+    float2 q = float2(dot(b, dir), dot(t, dir)) * detail.xy, uv = q + 0.5;
+    if (reflex.y > 0) {
+        float4 s = Sharp(q);
+        if (params.y > 0) s.rgb = Decode(s.rgb);
+        return s * KeepOut(i.pos.xy);
+    }
+    float grey = Encode(colorMap.Sample(samp, uv).rgb).r;
+    float mask = detail.z > 0 ? Encode(detailMap.Sample(samp, i.uv).rgb).r : 1;
+    if (any(uv != saturate(uv))) return 0; // past the image's edge (MW2 clamps it: black there)
+    float p = grey * mask;
+    float4 c = saturate(float4(p * 2, (p - 0.2) * 1.2, (p - 0.2) * 1.2, p * 1.2));
+    if (params.y > 0) c.rgb = Decode(c.rgb);
+    return c * KeepOut(i.pos.xy);
+}
 float4 PsMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
     if (Behind(i.pos, i.depth)) discard;
+    if (reflex.x > 0) return Reflex(i);
     float4 albedo = colorMap.Sample(samp, i.uv);
     if (trk.w > 0) {
         // The heartbeat screen glows with its own display, unlit.
@@ -191,7 +236,7 @@ float4 PsMain(VSOut i, bool front : SV_IsFrontFace) : SV_Target {
     }
     if (params.z > 0 && albedo.a < 0.5) discard;
     if (extra.w > 0) {
-        // A sight's reticle: its own light over what is behind (MW2's red dot, ring and chevron), which it
+        // A sight's reticle: its own light over what is behind (the ACOG's chevron), which it
         // dims where it shines (tint.w at its brightest; premultiplied), so it stays visible against a bright
         // sky. Its image's near-black (the grey masks' background, DXT noise) leaves the view untouched.
         float3 r = saturate((albedo.rgb * albedo.a - 0.01) / 0.99);
@@ -275,7 +320,7 @@ struct Constants {
     float detail[4];
     float world[4];
     float look[4];
-    float plane[4];
+    float reflex[4];
     float shade[4];
     float lightMat[16];
 };
@@ -1151,6 +1196,7 @@ bool Present(IDXGISwapChain* sc, const Frame& frame) {
             }
             ShadowStatus(why);
         }
+        const float reticleSize = std::clamp(g_reticleSize.load(), 0.5f, 4.0f);
         // Opaque surfaces, then the blended ones without depth writes, then the sights' reticles as light.
         for (int pass = 0; pass < 3; ++pass) {
             const bool blendPass = pass == 1, lightPass = pass == 2;
@@ -1172,7 +1218,13 @@ bool Present(IDXGISwapChain* sc, const Frame& frame) {
                 if (d.detail >= 0 && static_cast<std::size_t>(d.detail) * 2 < gpu.meshSrv.size()) srv[2] = gpu.meshSrv[d.detail * 2];
                 k.detail[0] = d.detailScale[0], k.detail[1] = d.detailScale[1], k.detail[2] = srv[2] ? 1.0f : 0.0f;
                 const bool red = (d.flags & CV_VM_DRAW_TINT_RED) != 0;
-                for (int ch = 0; ch < 3; ++ch) k.tint[ch] = red ? kReticleRed[ch] : 1.0f;
+                // The holographic's ring by its image (weapon_red_dot_eotech_2); the rest are dots.
+                const bool ring = red && d.color >= 0 && static_cast<std::size_t>(d.color) < mesh.textures.size() &&
+                                  mesh.textures[d.color] && mesh.textures[d.color]->name.find("eotech") != std::string::npos;
+                k.reflex[0] = lightPass && red ? (ring ? 2.0f : 1.0f) : 0.0f;
+                k.reflex[1] = g_sharpReticle ? 1.0f : 0.0f;
+                if (red) k.detail[0] /= reticleSize, k.detail[1] /= reticleSize;
+                for (int ch = 0; ch < 3; ++ch) k.tint[ch] = 1.0f;
                 k.tint[3] = kReticleCover;
                 // The heartbeat sensor's screen: its display (or its dark glass while the sensor is off).
                 const bool screen = (d.flags & CV_VM_DRAW_TRACKER) != 0;

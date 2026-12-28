@@ -182,3 +182,16 @@ fn the_m4_sounds_like_mw2() {
     audio.pull(&mut buf);
     assert!(buf.iter().all(|s| *s == 0.0));
 }
+
+#[test]
+fn an_alias_mw2_loops_ends_when_only_played() {
+    // The Harrier's cannon is a loop MW2's script stops: played (no handle to stop it by), it went on for good.
+    let aliases = bank(&[("cannon", Variant { flags: FLAG_LOOPING, ..variant("a.wav") })]);
+    let mut src = Mem(HashMap::from([("a.wav".to_owned(), constant(48_000, 100, 16384))]));
+    let mut m = Mixer::new(1);
+    assert_eq!(m.play(&aliases, &mut src, "cannon", 0), 1);
+    let mut out = vec![0.0; 300];
+    m.render(&mut out);
+    assert!(out[50] > 0.1 && out[250] == 0.0);
+    assert_eq!(m.voices(), 0);
+}

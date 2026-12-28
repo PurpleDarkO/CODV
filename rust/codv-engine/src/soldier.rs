@@ -23,6 +23,8 @@ pub struct Soldier {
     clip: Arc<AnimClip>,
     tracks: Vec<Option<usize>>,
     mesh: Arc<Mesh>,
+    /// The bones of the gun (or guns) in his hands.
+    held: std::ops::Range<usize>,
     time: f32,
 }
 
@@ -82,11 +84,12 @@ impl Soldier {
             append_model(&mut mesh, gun, next, &hide)?;
             next += gun.bone_names.len();
         }
+        let held = base..next;
         if let Some(sh) = shield_back {
             append_model(&mut mesh, sh, next, &[0; 6])?;
         }
         let tracks = dobj.tracks_for(&pose);
-        Ok(Soldier { dobj, clip: pose, tracks, mesh: Arc::new(mesh), time: 0.0 })
+        Ok(Soldier { dobj, clip: pose, tracks, mesh: Arc::new(mesh), held, time: 0.0 })
     }
 
     /// The pose plays on (MW2's idle breathing), looping.
@@ -128,6 +131,15 @@ impl Soldier {
     /// `dobj()`; `rows` places them.
     pub fn skin_posed(&self, world: &[Mat4]) -> Vec<Mat4> {
         self.dobj.skin_matrices(world)
+    }
+
+    /// `skin_posed` without the gun: the dead drop theirs.
+    pub fn skin_unarmed(&self, world: &[Mat4]) -> Vec<Mat4> {
+        let mut skin = self.skin_posed(world);
+        if let Some(gun) = skin.get_mut(self.held.clone()) {
+            gun.fill(Mat4::ZERO);
+        }
+        skin
     }
 }
 

@@ -131,6 +131,8 @@ const TS_DETAIL_MAP: u8 = 3;
 const TS_NORMAL_MAP: u8 = 5;
 const TS_SPECULAR_MAP: u8 = 8;
 const TS_WATER_MAP: u8 = 11;
+/// R_HashString("detailMap"): the reflex sights' lens mask is a colour map by semantic, told apart by its name.
+const HASH_DETAIL_MAP: u32 = 0xEB52_9B4D;
 /// XRigidVertList / blend bone offsets are DObjSkelMat strides.
 const BONE_STRIDE: u16 = 64;
 /// Blend weights are 1/65536 units (dpvs_iw4 SKIN_BLEND_WEIGHT_SCALE).
@@ -304,7 +306,9 @@ impl Sink {
                 }
                 let Some(&image) = self.image_slots.get(&b.at(8)) else { continue };
                 let image = self.images[image].name.clone();
+                let detail = s.u32_at(b, 0).ok()? == HASH_DETAIL_MAP;
                 let slot = match semantic {
+                    TS_COLOR_MAP if detail => &mut material.detail_map,
                     // HUD materials (the crosshair, the scope) carry their image as TS_2D.
                     TS_COLOR_MAP | TS_2D => &mut material.color_map,
                     TS_NORMAL_MAP => &mut material.normal_map,
@@ -318,7 +322,7 @@ impl Sink {
             }
         }
         // The detail map's tiling (MaterialConstantDef "detailScale": nameHash, name[12], literal[4]).
-        if let Some(c) = g.constants.filter(|_| !material.detail_map.is_empty()) {
+        if let Some(c) = g.constants {
             for i in 0..g.constant_count.min(32) {
                 let e = c.at(i * 32);
                 let name: Vec<u8> = (0..12).map_while(|k| s.u8_at(e, 4 + k).ok().filter(|b| *b != 0)).collect();

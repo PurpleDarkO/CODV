@@ -14,6 +14,13 @@
 //   Precision Airstrike after the target map: two jets 1.5..2.5 s apart, each
 //                      bomb a fan of 12 blasts along their heading
 //                      (_airstrike.gsc).
+//   Harrier Strike     the airstrike's two jets, then a Hydra (GTA's Harrier) that hovers over the target
+//                      for 45 s with 20 mm bursts and six rockets (_harrier.gsc).
+//   Stealth Bomber     a bomber over the target along the picked heading, carpet bombing a long line
+//                      (_airstrike.gsc doBomberStrike).
+//   Pave Low           a heavy helicopter circling the player for 60 s, its two door miniguns firing
+//                      bursts at hostiles (_helicopter.gsc "flares").
+//   Emergency Airdrop  a cargo plane drops four crates on the marker, MW2's own odds (airdrop_mega).
 //   Tactical Nuke      10 s countdown with MW2's ticks, the blast in slow
 //                      motion, then every ped near the player dies and nearby
 //                      vehicles blow up (_nuke.gsc). CODV keeps the player alive.
@@ -42,26 +49,38 @@ public:
     // The care package (dropping or down) and the sentry gun, while they last.
     void Markers(std::vector<Marker>& out) const;
     void CallHelicopter(Ped player, util::LogFn log);
+    void CallPaveLow(Ped player, util::LogFn log);
     void PlaceSentry(RuntimeBridge& runtime, Ped player, util::LogFn log);
     void DropCarePackage(Ped player, util::LogFn log);
-    void Airstrike(RuntimeBridge& runtime, ksworld::V3 at, float heading, util::LogFn log);
+    void EmergencyAirdrop(Ped player, util::LogFn log);
+    // The strikes picked on the target map: MW2's Precision Airstrike, Harrier Strike and Stealth Bomber.
+    enum class Strike { Precision, Harrier, Stealth };
+    void Airstrike(RuntimeBridge& runtime, ksworld::V3 at, float heading, util::LogFn log, Strike kind = Strike::Precision);
     void Nuke(RuntimeBridge& runtime, util::LogFn log);
     // One frame; `give`: a care package's reward to hand to the runtime (0 none).
     void Tick(RuntimeBridge& runtime, Ped player, CvStreakView& view, std::uint32_t& give);
     void Stop();
     bool NukeInbound() const { return nuke_.on; }
-    bool AtCrate() const { return crate_.reach; }
+    bool AtCrate() const;
     // A while after the nuke's blast no police are sent (the player may get away; the stars run out).
     bool PoliceGrace() const { return grace_; }
     // MW2's nuke kills its caller too (NukeKillsPlayer=1); CODV spares the player by default.
     void SetNukeKillsPlayer(bool on) { nukeKillsPlayer_ = on; }
     // The helicopter, the sentry, the airstrike's jets or the nuke is out (their kills are the player's;
     // the nuke's are counted before the streak starts over, CV_STREAK_NUKE_OVER).
-    bool Attacking() const { return heli_.on || sentry_.on || strikePending_ || !jets_.empty() || nuke_.on; }
+    bool Attacking() const {
+        return heli_.on || pave_.on || sentry_.on || strikePending_ || !jets_.empty() || harrier_.on || bomber_.on || nuke_.on;
+    }
 
 private:
     struct Heli {
         bool on = false, leaving = false;
+        bool pave = false; // the Pave Low: door miniguns in bursts, not the chin gun
+        // Each door's gun (left, right) finds its own target on its side.
+        struct Door {
+            Ped target = 0;
+            std::uint32_t burst = 0, nextShot = 0, pauseUntil = 0;
+        } doors[2];
         Vehicle vehicle = 0;
         Hash model = 0; // the Hunter, or the Buzzard
         Ped pilot = 0;
@@ -95,6 +114,27 @@ private:
         std::uint32_t nextBlast = 0;
         bool bombed = false;
     };
+    // The Harrier Strike's jet that stays over the target.
+    struct Harrier {
+        bool on = false, spawned = false, leaving = false;
+        Vehicle vehicle = 0;
+        Hash model = 0;
+        int blip = 0;
+        ksworld::V3 from, at;
+        std::uint32_t spawnAt = 0, until = 0, nextTarget = 0, nextShot = 0, pauseUntil = 0, nextRocket = 0;
+        int burst = 0, rockets = 0;
+        Ped target = 0;
+    };
+    // A plane on a straight line (the Stealth Bomber, the Emergency Airdrop's cargo plane).
+    struct Flyby {
+        bool on = false;
+        Vehicle vehicle = 0;
+        Hash model = 0;
+        ksworld::V3 from, to, target;
+        float heading = 0.0f;
+        std::uint32_t start = 0, flyMs = 0, nextBomb = 0;
+        bool boom = false;
+    };
     struct NukeState {
         bool on = false, blasted = false, killed = false;
         std::uint32_t start = 0;
@@ -118,19 +158,29 @@ private:
     bool grace_ = false;
     std::uint32_t graceUntil_ = 0;
 
-    void TickHeli(Ped player);
+    void TickHeli(Heli& h, Ped player);
+    void TickHarrier(RuntimeBridge& runtime, Ped player);
+    void TickBomber(RuntimeBridge& runtime);
+    void TickCargo(RuntimeBridge& runtime);
+    void FirePaveLow(Heli& h, ksworld::V3 at, Ped player);
+    void EndHarrier();
     void TickSentry(RuntimeBridge& runtime, Ped player);
-    void TickCrate(RuntimeBridge& runtime, Ped player, CvStreakView& view, std::uint32_t& give);
+    void TickCrate(Crate& c, RuntimeBridge& runtime, Ped player, CvStreakView& view, std::uint32_t& give);
     void TickJets(RuntimeBridge& runtime);
     void TickNuke(RuntimeBridge& runtime, Ped player, CvStreakView& view);
-    void EndHeli();
+    void EndHeli(Heli& h);
     void EndSentry();
-    void EndCrate();
+    void EndCrate(Crate& c);
+    void EndCrates();
+    // A crate marked at `at`, falling `delayMs` from now, holding `content`.
+    void MarkCrate(ksworld::V3 at, std::uint32_t delayMs, std::uint32_t content);
 
     util::LogFn log_ = nullptr;
-    Heli heli_;
+    Heli heli_, pave_;
     Sentry sentry_;
-    Crate crate_;
+    std::vector<Crate> crates_;
+    Harrier harrier_;
+    Flyby bomber_, cargo_;
     std::vector<Jet> jets_;
     ksworld::V3 strikeAt_;
     float strikeHeading_ = 0.0f;

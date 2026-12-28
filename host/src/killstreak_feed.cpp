@@ -22,8 +22,9 @@ struct State {
     bool wasDead = false;
     bool dpadWas = true; // a D-pad held when the mode starts is not a press
     std::uint32_t held = 0, top = 0, streak = 0;
-    ksrules::Timer uav, emp;
-    std::uint32_t uavSweepAt = 0, empSweepAt = 0;
+    ksrules::Timer uav, emp, counterUav;
+    std::uint32_t uavSweepAt = 0, empSweepAt = 0, jamAt = 0;
+    std::uint32_t strike = CV_KS_AIRSTRIKE; // the strike the target map picks for (airstrike, Harrier, Stealth Bomber)
     std::vector<int> blips;
     std::vector<Vehicle> stalled, downed;
     ksremote::Remote remote;
@@ -113,10 +114,16 @@ void EndEmp() {
     g.downed.clear();
 }
 
+// The Counter-UAV's jam: a wanted player's police go back to searching.
+void Jam() {
+    const Player me = Call<Player>(gta::PLAYER_ID);
+    if (Call<int>(gta::GET_PLAYER_WANTED_LEVEL, me) > 0) Call<void>(gta::FORCE_START_HIDDEN_EVASION, me);
+}
+
 void StopEffects() {
     if (g.uav.on) ClearBlips();
     if (g.emp.on) EndEmp();
-    g.uav.on = g.emp.on = false;
+    g.uav.on = g.emp.on = g.counterUav.on = false;
     g.remote.Stop();
     g.units.Stop();
 }
@@ -150,7 +157,24 @@ void CallIn(std::uint32_t reward, RuntimeBridge& runtime, Ped player, const ksre
     case CV_KS_PREDATOR: g.remote.Start(ksremote::Kind::Predator, runtime, player, look, log); break;
     case CV_KS_AC130: g.remote.Start(ksremote::Kind::Ac130, runtime, player, look, log); break;
     case CV_KS_CHOPPER_GUNNER: g.remote.Start(ksremote::Kind::Chopper, runtime, player, look, log); break;
-    case CV_KS_AIRSTRIKE: g.remote.Start(ksremote::Kind::TargetMap, runtime, player, look, log); break;
+    case CV_KS_AIRSTRIKE:
+    case CV_KS_HARRIER:
+    case CV_KS_STEALTH_BOMBER:
+        // MW2's three strikes are all picked on the target map (_airstrike.gsc tryUseAirstrike selectLocation).
+        g.strike = reward;
+        g.remote.Start(ksremote::Kind::TargetMap, runtime, player, look, log);
+        break;
+    case CV_KS_PAVE_LOW: g.units.CallPaveLow(player, log); break;
+    case CV_KS_EMERGENCY_AIRDROP: g.units.EmergencyAirdrop(player, log); break;
+    case CV_KS_COUNTER_UAV:
+        // MW2 jams the enemy's radar for 30 s. GTA's hostiles have no radar; CODV's adaptation: the police lose
+        // track of you (GTA's search, grey stars) and every few seconds again while it lasts, so they know where
+        // you are only when they see you.
+        g.counterUav.Start(now, ksrules::kCounterUavMs);
+        g.jamAt = now;
+        Jam();
+        util::Logf(log, "CODV: Counter-UAV for %u s", ksrules::kCounterUavMs / 1000);
+        break;
     case CV_KS_HELICOPTER: g.units.CallHelicopter(player, log); break;
     case CV_KS_SENTRY: g.units.PlaceSentry(runtime, player, log); break;
     case CV_KS_CARE_PACKAGE: g.units.DropCarePackage(player, log); break;
@@ -163,6 +187,11 @@ void CallIn(std::uint32_t reward, RuntimeBridge& runtime, Ped player, const ksre
 
 void TickEffects(Ped player) {
     const std::uint32_t now = Now();
+    if (g.counterUav.Expired(now)) {
+    } else if (g.counterUav.on && now - g.jamAt >= ksrules::kCounterUavJamMs) {
+        g.jamAt = now;
+        Jam();
+    }
     if (g.uav.Expired(now)) ClearBlips();
     else if (g.uav.on && now - g.uavSweepAt >= ksrules::kUavSweepMs) {
         g.uavSweepAt = now;
@@ -203,8 +232,12 @@ void Tick(RuntimeBridge& runtime, Ped player, const Frame& f, util::LogFn log) {
         float heading = 0.0f;
         bool cancelled = false;
         if (g.remote.TakeTarget(at, heading, cancelled)) {
-            if (cancelled) give = CV_KS_AIRSTRIKE;
-            else g.units.Airstrike(runtime, at, heading, log);
+            using Strike = ksunits::Units::Strike;
+            const Strike kind = g.strike == CV_KS_HARRIER ? Strike::Harrier
+                                : g.strike == CV_KS_STEALTH_BOMBER ? Strike::Stealth
+                                                                   : Strike::Precision;
+            if (cancelled) give = g.strike;
+            else g.units.Airstrike(runtime, at, heading, log, kind);
         }
         g.units.SetNukeKillsPlayer(f.nukeKillsPlayer && !g.modeNuke);
         g.units.Tick(runtime, player, view, give);

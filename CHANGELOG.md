@@ -6,6 +6,60 @@ noted with each release: a host and a runtime only work together on the same ABI
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-28
+
+Runtime ABI 10, unchanged in number, but the host and the runtime must come from the same release: there are new
+optional exports (`cv_mw2_soldier_record`, `cv_mw2_soldier_death`, `cv_mw2_soldier_replay`). **Run the setup
+again** to install it: it now also imports the new killstreaks' sounds, the killcam's texts and the sights' lens
+mask (your `CodVLegacy.ini` settings are kept).
+
+### Known issues
+- An older `CodVLegacy.ini` keeps `ThirdPersonKey=0`: turn on "View key (C / Back; V in vehicles)" in the menu for C
+  to switch to third person.
+- The killcam's view holds GTA's gun and arms, not MW2's. GTA's black and white death effect may flash for a frame.
+- The weapon swap (hold F) always replaces the primary, comes without the enemy's ammo, and has no pad button.
+- A weapon set's second and third guns picked in the class menu last until the next switch-on (not saved).
+- One Man Army has no effect: a class picked mid-life always comes in on the spot.
+- On foot with MW2 driving, a car no longer knocks the player down (GTA's ragdoll is kept for vehicles, and for
+  deaths in the air or in water).
+- Cold-Blooded, Ninja, Scrambler and the Counter-UAV are GTA adaptations; their effect is subtle.
+
+### Added
+- MW2's killcam (Free Roam): 1.5 s after you die, the last 5 seconds from your killer's eyes and 2 more after the
+  death, MW2's own times, with its dark red bars, title, timer and "Press [E] to respawn" (E or D-pad right skips
+  it). CODV records the characters around you with every bone, the vehicles that move and who fires, and plays them
+  back with copies. GTA adaptations: its respawn waits for the killcam; the killer's view holds GTA's gun and arms;
+  what broke stays broken; the camera rises over what the killer ducks behind. None when no one killed you (a fall, your own blast) or in a story mission. `Killcam=0`
+  turns it off (menu: Killcam).
+- MW2's death animation: dying on foot, MW2's soldier falls as MW2's animation script picks it, from how he moved,
+  where he was hit, from which side and by what, and lets go of his gun. In the air, in water or in a vehicle GTA's
+  body falls as before. `DeathAnimation=0` turns it off (menu: MW2 death animation).
+- The last five of MW2's killstreaks, all fifteen now (MW2's scripts' numbers):
+  - Counter-UAV (4 kills): MW2 jams the enemy's radar for 30 s; GTA's hostiles have none, so CODV's adaptation
+    has the police lose track of you, searching again every few seconds while it lasts.
+  - Harrier Strike (7): picked on the target map, the airstrike's two jets, then a Hydra hovering over the target
+    for 45 s with 20 mm bursts and six rockets.
+  - Emergency Airdrop (8): a cargo plane drops four crates on the marker, with MW2's own odds for them.
+  - Pave Low (9): a Valkyrie circling you for 60 s, twice as tough, a minigun in each door finding its own target.
+  - Stealth Bomber (9): picked on the target map, a Volatol carpet bombs a long line along your heading.
+  - Care packages now hold them too, with MW2's full odds; picks, menu kill counts and INI keys (`KillsCounterUav`,
+    `KillsHarrier`, `KillsEmergencyAirdrop`, `KillsPaveLow`, `KillsStealthBomber`) for each. Spaced kill counts:
+    the five fill the gaps (4, 17, 19, 20, 21); the ten before keep theirs. Run the setup again for their sounds.
+
+### Changed
+- The third-person key (C, Back on a pad) is on by default (`ThirdPersonKey=1`); it was off. With it on, a ladder
+  is climbed with the use key, no longer with C held.
+- The menu's killstreak test is two lines now: pick one, then "Test: give it to me" (going through the list used
+  to hand over every killstreak on the way).
+- The red dot and holographic sights draw as MW2's own reflexsight shader does: the reticle used to cover the
+  whole glass, big and blurry; now it is small and sharp, stands on the sight's axis while the gun sways, and
+  is drawn crisp at the screen's resolution (`SharpReticles=0`: MW2's own 32-pixel image). Their glass shows too.
+  `ReticleSize` (menu: Red dot / holographic size) makes it bigger or smaller. Run the setup again for MW2's lens mask.
+- The Attack Helicopter circles and leaves at the same speed whatever the frame rate.
+
+### Fixed
+- The build's requirements check no longer reports Python as missing on Windows PowerShell 5.1.
+
 ## [0.8.0] - 2026-12-15
 
 Runtime ABI 10, unchanged in number, but the host and the runtime must come from the same release: the class
@@ -479,7 +533,8 @@ First public release. Runtime ABI 10.
 - CODV's own missiles have no in-flight sound yet.
 - GTA V Enhanced and GTA Online are not supported.
 
-[Unreleased]: https://github.com/PurpleDarkO/CODV/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/PurpleDarkO/CODV/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/PurpleDarkO/CODV/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/PurpleDarkO/CODV/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/PurpleDarkO/CODV/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/PurpleDarkO/CODV/compare/v0.5.0...v0.6.0

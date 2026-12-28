@@ -353,6 +353,13 @@ from about 480 ms to about 1 ms. Only the GPU upload of the new textures stays o
   those the player's MW2 has become the menu's list (`cv_mw2_gun_count` / `cv_mw2_gun_info`), and
   `CV_OPT_MW2_PRIMARY` / `SECONDARY` put one in a slot (a fresh loadout; the new gun is raised). The menu's
   attachments offered are only what the slot's gun takes in the player's MW2 (`cv_mw2_gun_attachments`).
+- **Killcam and death.** `host/src/killcam` records twenty times a second in Free Roam: the characters around the
+  player (every bone, read from their skeletons, relative to an upright placement), the moving vehicles, who fires.
+  The runtime keeps MW2's soldier's skin of the last 10 s (`replay.rs`, `cv_mw2_soldier_record`). On death
+  `cv_mw2_soldier_death` runs the animation script's DEATH event; then copies of the characters wear the recorded
+  bones (`posehook::BeginActor`), the vehicles go back along their track and are returned after, the camera sits in
+  the killer's head and `CV_VIEW_KILLCAM` draws MW2's `killcam_fullscreen`. GTA's restart is paused meanwhile. The
+  times and the maths are in `killcam_rules.h` (host tests).
 - **Create a Class.** MW2's own screen: the import reads MW2's catalogue into `hud.json`'s `cac`
   (`codv-mw2data/src/cac.rs`: `mp/statsTable.csv` for the guns' names, descriptions, pictures and bars and the
   special grenades, `mp/attachmentTable.csv`, `mp/perkTable.csv` for the equipment and the perks with their Pro,

@@ -700,7 +700,11 @@ pub const KILLSTREAK_MATERIALS: [&str; 2] = ["hud_fofbox_hostile", "ac130_overla
 pub const BLOOD_IMAGES: [&str; 2] = ["blood_defocus_color", "blood_defocus_mask"];
 
 /// F5c: strings the killstreaks show besides the menus' own (the nuke's countdown, crate captures).
-pub const KILLSTREAK_STRINGS: [&str; 23] = [
+pub const KILLSTREAK_STRINGS: [&str; 26] = [
+    // The killcam (killcam_fullscreen's title, _killcam.gsc's messages).
+    "MP_KILLCAM",
+    "PLATFORM_PRESS_TO_SKIP",
+    "PLATFORM_PRESS_TO_RESPAWN",
     // The kill splashes (_rank.gsc / _awards splashNotify): title and "+N" line.
     "SPLASHES_HEADSHOT",
     "SPLASHES_HEADSHOT_DESC",
@@ -795,8 +799,13 @@ pub const KILLSTREAK_SOUNDS: &[&str] = &[
     "sentry_gun_beep",
     "sentry_minigun_fire",
     "sentry_explode",
-    // _airstrike.gsc
+    // _airstrike.gsc (the Stealth Bomber's B-2 too) and _harrier.gsc
     "exp_airstrike_bomb",
+    "veh_b2_sonic_boom",
+    "harrier_fly_away",
+    "weap_cobra_20mm_fire_npc",
+    // _airdrop.gsc doC130FlyBy (the Emergency Airdrop)
+    "veh_ac130_sonic_boom",
     // _weapons.gsc handleScavengerBagPickup
     "scavenger_pack_pickup",
     // _nuke.gsc

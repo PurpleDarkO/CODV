@@ -185,6 +185,35 @@ void CollapseHead(Headless& h) {
     h.writes.fetch_add(1, std::memory_order_relaxed);
 }
 
+// The killcam's actors: a pose of the host's for another ped's skeleton (as the player's: three buffers, a reader
+// always copies a complete pose). Slots are never freed: a worker may still be reading one.
+constexpr int kActorSlots = 14, kActorBones = 256;
+struct Actor {
+    std::atomic<std::uintptr_t> skeleton{0}; // 0: free; set last when the rest is filled
+    std::uintptr_t locals = 0;
+    int count = 0;
+    std::int16_t parents[kActorBones] = {};
+    M bones[3][kActorBones];
+    std::atomic<int> latest{-1};
+    std::atomic<unsigned> writes{0};
+};
+Actor g_actors[kActorSlots];
+std::atomic<int> g_actorsActive{0};
+
+void ApplyActor(Actor& a) {
+    const int latest = a.latest.load(std::memory_order_acquire);
+    if (latest < 0) return;
+    static thread_local M object[kActorBones];
+    const int count = a.count;
+    std::memcpy(object, a.bones[latest], sizeof(M) * count);
+    const std::uintptr_t objects = a.locals + 64 * static_cast<std::uintptr_t>(count);
+    for (int i = 0; i < count; ++i) {
+        StoreXyz(objects + 64 * i, object[i]);
+        StoreXyz(a.locals + 64 * i, LocalOf(object, a.parents, i, count));
+    }
+    a.writes.fetch_add(1, std::memory_order_relaxed);
+}
+
 // Time spent in Apply (VerboseLog): [0] GTA's main thread, [1] its anim workers.
 std::atomic<long long> g_applyTicks[2]{};
 std::atomic<unsigned> g_applyCalls{0};
@@ -205,6 +234,11 @@ std::uintptr_t __fastcall JobWrap(std::uintptr_t params, std::uintptr_t b, std::
     if (s && params) {
         const std::uintptr_t locals = *reinterpret_cast<const std::uintptr_t*>(s + 0x10);
         if (locals && *reinterpret_cast<const std::uintptr_t*>(params + job.localsOffset) == locals) TimedApply(s, 1);
+    }
+    if (params && g_actorsActive.load(std::memory_order_relaxed) > 0) {
+        const std::uintptr_t locals = *reinterpret_cast<const std::uintptr_t*>(params + job.localsOffset);
+        for (Actor& a : g_actors)
+            if (a.skeleton.load(std::memory_order_acquire) && a.locals == locals) ApplyActor(a);
     }
     if (params && g_headsActive.load(std::memory_order_relaxed) > 0) {
         const std::uintptr_t locals = *reinterpret_cast<const std::uintptr_t*>(params + job.localsOffset);
@@ -353,7 +387,7 @@ void Uninstall(void (*log)(const char*)) {
     g_skeleton = 0;
     g_fadeDir = 0;
     g_haveWritten = false;
-    if (g_headsActive.load() == 0) UninstallJobs(log); // headless peds still need the tasks
+    if (g_headsActive.load() == 0 && g_actorsActive.load() == 0) UninstallJobs(log); // headless peds and actors still need the tasks
     if (!g_entity) return;
     auto* const slot0 = reinterpret_cast<std::atomic<std::uintptr_t>*>(g_entity);
     if (slot0->load() == reinterpret_cast<std::uintptr_t>(g_copy + 1)) slot0->store(g_originalTable);
@@ -430,7 +464,7 @@ void ShowHead(std::uintptr_t skeleton, void (*log)(const char*)) {
     for (Headless& h : g_heads)
         if (skeleton && h.skeleton.load() == skeleton) {
             h.skeleton.store(0, std::memory_order_release);
-            if (g_headsActive.fetch_sub(1) == 1 && !g_entity) UninstallJobs(log); // the last one, and no MW2 pose
+            if (g_headsActive.fetch_sub(1) == 1 && !g_entity && g_actorsActive.load() == 0) UninstallJobs(log); // the last one, and no MW2 pose
         }
 }
 
@@ -438,6 +472,53 @@ unsigned HeadWrites(std::uintptr_t skeleton) {
     for (const Headless& h : g_heads)
         if (skeleton && h.skeleton.load() == skeleton) return h.writes.load();
     return 0;
+}
+
+int BeginActor(const probe::SkeletonInfo& skeleton, void (*log)(const char*)) {
+    const std::uintptr_t s = skeleton.skeleton;
+    if (!s || !skeleton.objectMtx || skeleton.count <= 0 || skeleton.count > kActorBones) return -1;
+    // The object matrices follow the locals (what the tasks' parameters name): checked, not assumed.
+    if (skeleton.globalMtx != skeleton.objectMtx + 64 * static_cast<std::uintptr_t>(skeleton.count)) return -1;
+    std::uintptr_t data = 0, parents = 0;
+    if (!probe::ReadLive(s, &data, sizeof(data)) || !data || !probe::ReadLive(data + 0x38, &parents, sizeof(parents)) || !parents)
+        return -1;
+    int slot = -1;
+    for (int i = 0; i < kActorSlots && slot < 0; ++i)
+        if (!g_actors[i].skeleton.load()) slot = i;
+    if (slot < 0) return -1;
+    Actor& a = g_actors[slot];
+    if (!probe::ReadLive(parents, a.parents, sizeof(std::int16_t) * skeleton.count)) return -1;
+    if (!InstallJobs(log)) return -1;
+    a.locals = skeleton.objectMtx; // SkeletonInfo's objectMtx is the +0x10 local array
+    a.count = skeleton.count;
+    a.latest = -1;
+    a.writes = 0;
+    a.skeleton.store(s, std::memory_order_release);
+    g_actorsActive.fetch_add(1);
+    return slot;
+}
+
+void PoseActor(int slot, const float* bones, int count) {
+    if (slot < 0 || slot >= kActorSlots) return;
+    Actor& a = g_actors[slot];
+    if (!a.skeleton.load() || count != a.count) return;
+    const int next = (a.latest.load(std::memory_order_relaxed) + 1) % 3;
+    M* object = a.bones[next];
+    for (int i = 0; i < count; ++i) {
+        std::memcpy(&object[i], bones + 16 * i, sizeof(M));
+        if (!Finite(object[i])) return;
+    }
+    a.latest.store(next, std::memory_order_release);
+}
+
+void EndActor(int slot, void (*log)(const char*)) {
+    if (slot < 0 || slot >= kActorSlots || !g_actors[slot].skeleton.load()) return;
+    g_actors[slot].skeleton.store(0, std::memory_order_release);
+    if (g_actorsActive.fetch_sub(1) == 1 && !g_entity && g_headsActive.load() == 0) UninstallJobs(log);
+}
+
+unsigned ActorWrites(int slot) {
+    return slot >= 0 && slot < kActorSlots ? g_actors[slot].writes.load() : 0;
 }
 
 void FadeOut(int ms) {

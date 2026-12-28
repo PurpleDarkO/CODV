@@ -25,6 +25,8 @@
 #include "surface_map.h"
 #include "juggernaut_rules.h"
 #include "lifecycle_rules.h"
+#include "killcam_rules.h"
+#include "pose_math.h"
 #include "equipment_rules.h"
 #include "flashlight_rules.h"
 #include "tactical_rules.h"
@@ -233,10 +235,20 @@ static void KillstreakRules() {
     ksrules::Timer t;
     t.Start(1000, ksrules::kUavMs);
     CHECK(!t.Expired(1000 + ksrules::kUavMs - 1) && t.Expired(1000 + ksrules::kUavMs) && !t.on && !t.Expired(99999));
-    // Care packages keep MW2's odds over a full cycle of rolls (83 shares).
-    int counts[11] = {};
-    for (std::uint32_t r = 0; r < 83; ++r) ++counts[ksrules::CrateContent(r)];
+    // Care packages keep MW2's odds over a full cycle of rolls (115 shares), the Emergency Airdrop's its own (100).
+    int counts[16] = {};
+    for (std::uint32_t r = 0; r < 115; ++r) ++counts[ksrules::CrateContent(r)];
     CHECK(counts[0] == 17 && counts[CV_KS_UAV] == 17 && counts[CV_KS_SENTRY] == 12 && counts[CV_KS_EMP] == 1 && counts[CV_KS_NUKE] == 0);
+    CHECK(counts[CV_KS_COUNTER_UAV] == 15 && counts[CV_KS_HARRIER] == 7 && counts[CV_KS_PAVE_LOW] == 5 && counts[CV_KS_STEALTH_BOMBER] == 5);
+    int mega[16] = {};
+    for (std::uint32_t r = 0; r < 100; ++r) ++mega[ksrules::MegaCrateContent(r)];
+    CHECK(mega[0] == 12 && mega[CV_KS_COUNTER_UAV] == 16 && mega[CV_KS_SENTRY] == 16 && mega[CV_KS_EMP] == 0 && mega[CV_KS_NUKE] == 0);
+    // Turning takes the short way round, a step at a time; easing covers the same ground at any frame rate.
+    CHECK(Near(ksrules::TurnBetween(350.0f, 10.0f), 20.0f, 1e-3f) && Near(ksrules::TurnBetween(10.0f, 350.0f), -20.0f, 1e-3f));
+    CHECK(Near(ksrules::TurnTo(0.0f, 90.0f, 5.0f), 5.0f) && Near(ksrules::TurnTo(88.0f, 90.0f, 5.0f), 90.0f, 1e-3f));
+    CHECK(Near(ksrules::Ease(0.02f, 1.0f / 60.0f), 0.02f, 1e-4f));
+    CHECK(Near(1.0f - std::pow(1.0f - ksrules::Ease(0.02f, 1.0f / 120.0f), 2.0f), 0.02f, 1e-4f));
+    CHECK(std::string(ksrules::PickupHint(CV_KS_STEALTH_BOMBER)) == "MP_STEALTH_AIRSTRIKE_PICKUP");
     CHECK(std::string(ksrules::PickupHint(CV_KS_AC130)) == "MP_AC130_PICKUP" && std::string(ksrules::PickupHint(0)) == "MP_AMMO_PICKUP");
     // The Predator: speeds up to 3000 units/s, boosts once on the trigger after it was let go.
     ksrules::Missile m;
@@ -1251,7 +1263,46 @@ static void LastStandRules() {
     }
 }
 
+// MW2's killcam: its times, the button, the recording's lookup, the killer's view, the hit's place.
+void KillcamRules() {
+    using namespace kcrules;
+    const auto Close = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    Plan p = PlanFor(8.0f);
+    CHECK(p.Runs() && p.cam == 5.0f && p.post == 2.0f && p.Length() == 7.0f); // MW2's 5 s and 2 s after
+    CHECK(PlanFor(3.0f).cam == 3.0f && !PlanFor(0.9f).Runs() && !PlanFor(0.0f).Runs()); // never more than was recorded
+    CHECK(Moment(p, 0.0f) == -5.0f && Moment(p, 5.0f) == 0.0f && Moment(p, 99.0f) == 2.0f); // the moment shown
+    CHECK(Close(Timer(p, 1.25f), 3.75f) && Timer(p, 6.0f) == 0.0f); // the timer stops at the death
+    Skip skip;
+    CHECK(!skip.Update(true) && !skip.Update(true)); // held as it starts: not a skip
+    CHECK(!skip.Update(false) && skip.Update(true)); // let go, then pressed
+    const float times[] = {0, 50, 100, 200};
+    const auto time = [&](std::size_t i) { return times[i]; };
+    Spot s = Find(4, time, 125.0f);
+    CHECK(s.i == 2 && s.j == 3 && Close(s.t, 0.25f)); // between two samples
+    CHECK(Find(4, time, -5.0f).i == 0 && Find(4, time, 500.0f).i == 3 && Find(4, time, 500.0f).t == 0.0f); // the ends hold
+    CHECK(Find(4, time, 50.0f).i == 1 && Find(4, time, 50.0f).t == 0.0f && Find(1, time, 9.0f).j == 0); // on a sample
+    CHECK(Close(LerpAngle(350.0f, 10.0f, 0.5f), 360.0f) && Close(Turn(10.0f, 350.0f), -20.0f)); // the short way round
+    Look l = LookFrom({0, 0, 1.7f}, 0.0f, {0, 10, 1.7f});
+    CHECK(Close(l.heading, 0.0f) && Close(l.pitch, 0.0f)); // north, level
+    l = LookFrom({0, 0, 0}, 80.0f, {-10, 0, 10});
+    CHECK(Close(l.heading, 90.0f) && Close(l.pitch, 45.0f)); // west and up
+    CHECK(LookFrom({0, 0, 0}, 180.0f, {0, 10, 0}).heading == 180.0f); // behind him: where he faces
+    CHECK(Close(LookFrom({0, 0, 0}, 180.0f, {0, 10, 0}, LookLimit(0.2f)).heading, 0.0f)); // in cover: still at the player
+    CHECK(LookLimit(4.0f) == kLookAside);
+    CHECK(LiftOver([](float) { return true; }) == 0.0f && LiftOver([](float) { return false; }) == 0.0f);
+    CHECK(Close(LiftOver([](float l) { return l > 0.5f; }), 0.6f) && Close(LiftOver([](float l) { return l > 0.85f; }), 0.9f));
+    CHECK(HitLocation(31086) == 1 && HitLocation(39317) == 2 && HitLocation(58271) == 3 && HitLocation(24818) == 0); // the hit
+    // A bone taken relative to an upright placement and put back is where it was.
+    posemath::M parent = posemath::Identity(), bone = posemath::Identity(), inverse;
+    parent.r[0][0] = 0, parent.r[0][1] = 1, parent.r[1][0] = -1, parent.r[1][1] = 0, parent.r[3][0] = 100, parent.r[3][2] = 7;
+    bone.r[3][1] = 0.5f;
+    CHECK(posemath::Inverse(parent, inverse)); // invertible
+    const posemath::M back = posemath::Compose(posemath::Compose(posemath::Compose(bone, parent), inverse), parent);
+    CHECK(Close(back.r[3][0], 99.5f) && Close(back.r[3][1], 0.0f) && Close(back.r[3][2], 7.0f)); // the round trip
+}
+
 int main() {
+    KillcamRules();
     ClassScreen();
     PerkRules();
     LastStandRules();
